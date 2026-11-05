@@ -14,3 +14,7 @@ Hover anywhere on the lanes: every head shows what its value was at that moment.
 Reads only `/api/os/captures*`: `timeline` (devices, ticks), `peak` (each value's series), `setups` (aliases), `recording` (values now, every 3 s). No server of its own.
 
 Opened in the OS as **Artifacts ▸ Captured ▸ Capture Timeline** (`OS/Capture Timeline/display.json`). Baked into WEB.Frontend-Assets: after an edit, `up-stack.sh WEB.Frontend-Assets`.
+
+<!-- wiki:smoke -->
+**Smoke test** — ❌ FAIL 1/3 since 2026-11-04 23:43 EST — [results](Documentation/%F0%9F%A7%A9Manual%20and%20Artifacts/SMOKE.md)
+<!-- /wiki:smoke -->
