@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Capture Timeline</title>
+  <!-- Part of the APK.audio project — http://APK.audio — made by Anthony Kuzub
+       MIT Licence. Free, for everyone, for ever. Full text in LICENSE at the root.
+
+       CAPTURE TIMELINE — the recorder's capture points laid out like a DAW.
+       Every device the capture recorder keeps is a track; every value it
+       reports is a lane under it, drawn over time: a number as its curve
+       (min/max band, mean line), a word as clips, one per value it held.
+       Each lane carries an ALIAS — what that value is measuring ("Rail +12 V")
+       — named by a person, kept timestamped in the device's setup
+       (POST /api/os/captures/setup {aliases}), and live values keep coming in.
+
+       Reads only /api/os/captures* (WEB.OsApi): timeline (the devices and their
+       rig ticks), peak (each value's series), setups (aliases), recording (now). -->
+  <script>if (window.top !== window.self) document.documentElement.classList.add('apk-embedded');</script>
+  <link rel="stylesheet" href="css/capture-timeline.css">
+</head>
+<body>
+  <header class="transport">
+    <h1>🎚️ Capture Timeline</h1>
+    <div class="group" role="group" aria-label="How far back">
+      <button data-span="600">10m</button>
+      <button data-span="3600" class="on">1h</button>
+      <button data-span="21600">6h</button>
+      <button data-span="86400">24h</button>
+      <button data-span="604800">7d</button>
+    </div>
+    <button id="follow" class="on" title="Keep the right edge at now and keep values coming in">● LIVE</button>
+    <button id="zoom-out" title="Zoom out (Ctrl + wheel on the lanes zooms around the cursor)">−</button>
+    <button id="zoom-in" title="Zoom in">+</button>
+    <select id="settings" title="Which settings get a lane">
+      <option value="changed" selected>Settings that changed</option>
+      <option value="all">Every setting</option>
+      <option value="none">Readings only</option>
+    </select>
+    <input type="search" id="match" placeholder="Device or alias…">
+    <span class="clock" id="clock">—</span>
+    <span class="status" id="status">…</span>
+  </header>
+
+  <div class="arrange" id="arrange">
+    <div class="ruler-row">
+      <div class="corner">Track · alias · value now</div>
+      <canvas id="ruler" title="Drag to zoom into a stretch · double-click for the whole window"></canvas>
+    </div>
+    <div class="tracks" id="tracks"><div class="empty">Loading the recorder…</div></div>
+    <div class="cursor" id="cursor" hidden><span id="cursor-time"></span></div>
+    <div class="select" id="select" hidden></div>
+  </div>
+
+  <script src="js/capture-timeline.js"></script>
+</body>
+</html>

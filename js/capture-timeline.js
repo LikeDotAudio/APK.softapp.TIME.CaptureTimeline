@@ -1,0 +1,683 @@
+// Part of the APK.audio project — http://APK.audio — made by Anthony Kuzub
+// MIT Licence. Free, for everyone, for ever. Full text in LICENSE at the root.
+/*
+ * CAPTURE TIMELINE — the capture recorder as a DAW arrange window.
+ *
+ *   track   one device the recorder keeps (its key: visa/DMM/34401A/DevttyUSB0),
+ *           named by a person or by family · model · port; its own row shows
+ *           one tick per captured rig and red for a device turning dead.
+ *   lane    one value at that capture point: a reading (Reading/…) or a
+ *           setting NAB ALL read (Nab/…). A number is drawn as its min/max
+ *           band and mean line, a word as clips — one per value it held.
+ *   alias   what the lane is MEASURING ("Rail +12 V"), typed in the lane's
+ *           head and saved into the device's setup, timestamped
+ *           (POST /api/os/captures/setup {device, aliases: {leaf: alias}};
+ *           '' forgets it and the lane takes its leaf's words again).
+ *
+ * Kept up: /recording every few seconds gives each lane its value now (and
+ * extends the drawing while LIVE), the series are fetched again every 30 s,
+ * and the drawing scrolls with the clock. Hover any lane: every head shows
+ * what each value was at that moment.
+ *
+ * Mouse: drag on the ruler zooms into a stretch, double-click it for the whole
+ * window; Ctrl/⌘ + wheel zooms around the cursor; Shift + wheel pans.
+ */
+(() => {
+  'use strict';
+
+  const API = '/api/os/captures';
+  const $ = (id) => document.getElementById(id);
+  const OVERLOAD = 9.9e37;              // SCPI's own "overload" answer: drawn red, never scaled
+  const LIVE_EVERY_MS = 3000;
+  const SERIES_EVERY_MS = 30000;
+  const TONES = ['#f4902c', '#4cc38a', '#5aa9e6', '#c678dd', '#e5c07b', '#e06c75', '#56b6c2', '#d19a66', '#98c379', '#61afef'];
+  const STEPS = [1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200, 10800, 21600, 43200, 86400, 172800];
+  const NO_PREFIX = /^(°|%|dB|ppm|bool)/i;
+
+  const view = { span: 3600, from: 0, to: 0, follow: true };
+  const S = {
+    devices: new Map(),       // key -> device
+    setups: {},               // key -> newest setup (name, aliases, …)
+    live: {},                 // key -> { ts, rows: {leaf: {value, unit}} }
+    fetched: null,            // { from, to } the series were fetched for
+    solo: new Set(),
+    folded: new Set(remember('folded', [])),
+    settings: 'changed',
+    match: '',
+    signature: '',
+    scrub: null,
+  };
+
+  // ------------------------------------------------------------- small helpers
+  function remember(key, fallback) {
+    try { return JSON.parse(localStorage.getItem(`capture-timeline.${key}`)) ?? fallback; } catch (_) { return fallback; }
+  }
+  function keep(key, value) {
+    try { localStorage.setItem(`capture-timeline.${key}`, JSON.stringify(value)); } catch (_) { /* private window */ }
+  }
+  const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  const now = () => Date.now() / 1000;
+
+  async function getJson(url, opts) {
+    const res = await fetch(url, opts);
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(body.error || `${res.status} ${res.statusText}`);
+    return body;
+  }
+
+  function num(v) {
+    if (typeof v === 'number') return Number.isFinite(v) ? v : null;
+    if (typeof v !== 'string') return null;
+    return /^\s*[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?\s*$/.test(v) ? Number(v) : null;
+  }
+
+  function fmt(v, unit) {
+    if (v == null || Number.isNaN(v)) return '—';
+    if (Math.abs(v) >= OVERLOAD) return 'OL';
+    if (!unit || NO_PREFIX.test(unit)) return `${+v.toPrecision(6)}`;
+    const a = Math.abs(v);
+    if (a === 0) return '0 ';
+    for (const [m, p] of [[1e9, 'G'], [1e6, 'M'], [1e3, 'k'], [1, ''], [1e-3, 'm'], [1e-6, 'µ'], [1e-9, 'n'], [1e-12, 'p']]) {
+      if (a >= m * 0.99995) return `${+(v / m).toPrecision(5)} ${p}`;
+    }
+    return v.toExponential(3);
+  }
+
+  // the server's own defaults (capture_setups.auto_name / auto_alias), so a lane reads the same everywhere
+  function autoName(key) {
+    const parts = key.split('/');
+    if (parts.length >= 4) {
+      const tail = parts[parts.length - 1].startsWith('Dev') ? parts[parts.length - 1].slice(3) : parts[parts.length - 1];
+      return `${parts[1]} ${parts[2]} · ${tail}`;
+    }
+    return parts.slice(1).join('/') || key;
+  }
+  function autoAlias(leaf) {
+    const parts = leaf.split('/');
+    let tail = parts[parts.length - 1];
+    if ((tail === 'value' || tail === 'Value') && parts.length >= 3) tail = `${parts[parts.length - 2]} ${tail}`;
+    if (tail.startsWith('Get_')) tail = tail.slice(4);
+    return tail.replace(/_/g, ' ').trim() || leaf;
+  }
+
+  /* What a leaf is to this page: a reading, a setting, or not a lane at all
+     (the wire — Read/Write/Reply —, presence, traces, screens). Same rule as
+     routes_capture_setups.describe. */
+  function roleOf(leaf, leaves) {
+    if (leaf.startsWith('Nab/')) return 'setting';
+    if (!leaf.startsWith('Reading/')) return null;
+    const command = leaf.slice('Reading/'.length);
+    if (leaves.has(`Nab/${command}`)) return null;         // NAB ALL has it: said once
+    return /^(Get_|Read_IDN)/.test(command) ? 'setting' : 'reading';
+  }
+
+  const hue = (text) => { let h = 0; for (const c of String(text)) h = (h * 31 + c.charCodeAt(0)) >>> 0; return h % 360; };
+
+  // ------------------------------------------------------------- the model
+  function device(key) {
+    let d = S.devices.get(key);
+    if (!d) {
+      d = { key, ticks: [], attention: [], lanes: new Map(), last: 0 };
+      S.devices.set(key, d);
+    }
+    return d;
+  }
+  const nameOf = (d) => (S.setups[d.key] && S.setups[d.key].name) || autoName(d.key);
+  const aliasesOf = (d) => (S.setups[d.key] && S.setups[d.key].aliases) || {};
+  const aliasOf = (d, leaf) => aliasesOf(d)[leaf] || autoAlias(leaf);
+
+  async function loadIndex() {
+    const since = view.from;
+    const [summary, timeline, setups] = await Promise.all([
+      getJson(API),
+      getJson(`${API}/timeline?since=${since}&readings=1&limit=20000`),
+      getJson(`${API}/setups`).catch(() => ({ setups: {} })),
+    ]);
+    S.setups = setups.setups || {};
+    const keys = new Set(Object.keys(timeline.lanes || {}));
+    for (const row of summary.devices || []) if (row.readings > 0 && row.last >= since) keys.add(row.device);
+    for (const key of [...S.devices.keys()]) if (!keys.has(key)) S.devices.delete(key);
+    for (const key of keys) {
+      const d = device(key);
+      d.ticks = timeline.lanes[key] || [];
+      d.attention = (timeline.attention || {})[key] || [];
+    }
+    const c = summary.recorder && summary.recorder.counts;
+    S.counts = c;
+  }
+
+  async function loadSeries() {
+    const width = Math.max(200, laneWidth());
+    const points = Math.max(60, Math.min(1000, Math.round(width / 2)));
+    const span = view.to - view.from;
+    const from = view.from - span * 0.25;   // a margin either side: a small pan needs no fetch
+    const to = view.follow ? null : view.to + span * 0.25;
+    const q = (key) => `${API}/peak?device=${encodeURIComponent(key)}&since=${from}${to ? `&until=${to}` : ''}&points=${points}`;
+    const results = await Promise.all([...S.devices.keys()].map((key) => getJson(q(key)).then((b) => [key, b]).catch(() => [key, null])));
+    for (const [key, body] of results) {
+      if (!body) continue;
+      const d = S.devices.get(key);
+      if (!d) continue;
+      const records = (body.records || []).map((r) => r.recording).filter((r) => r && r.device === key);
+      const leaves = new Set(records.map((r) => r.leaf));
+      const lanes = new Map();
+      for (const r of records) {
+        const role = roleOf(r.leaf, leaves);
+        if (!role) continue;
+        const was = d.lanes.get(r.leaf);
+        lanes.set(r.leaf, {
+          leaf: r.leaf, role, kind: r.kind === 'numeric' ? 'numeric' : 'text', unit: r.unit || (was && was.unit) || '',
+          series: r.series || [], bucket: r.bucket_seconds || 1, changes: r.changes || [],
+          distinct: r.distinct || 0, now: r.now, lastTs: r.last_ts || 0, live: [],
+        });
+      }
+      d.lanes = lanes;
+    }
+    S.fetched = { from, to: to || Infinity };
+  }
+
+  async function loadLive() {
+    const body = await getJson(`${API}/recording`);
+    for (const row of body.devices || []) {
+      const d = S.devices.get(row.device);
+      const rows = {};
+      for (const r of [...(row.readings || []), ...(row.settings || [])]) rows[r.leaf] = r;
+      S.live[row.device] = { ts: row.ts, rows };
+      if (!d) continue;
+      if (row.ts > d.last) {
+        d.last = row.ts;
+        if (!d.ticks.length || d.ticks[d.ticks.length - 1] < row.ts) d.ticks.push(row.ts);
+      }
+      for (const [leaf, r] of Object.entries(rows)) {
+        const lane = d.lanes.get(leaf);
+        if (!lane) continue;
+        if (r.unit) lane.unit = r.unit;
+        if (lane.kind === 'numeric') {
+          const v = num(r.value);
+          const tail = lane.live[lane.live.length - 1];
+          if (v != null && (!tail || tail[0] < row.ts)) lane.live.push([row.ts, v]);
+        } else {
+          const tail = lane.changes[lane.changes.length - 1];
+          if (!tail || tail[1] !== String(r.value)) lane.changes.push([row.ts, String(r.value)]);
+          lane.lastTs = Math.max(lane.lastTs, row.ts);
+        }
+      }
+    }
+  }
+
+  // ------------------------------------------------------------- what shows
+  function visible() {
+    const m = S.match.trim().toLowerCase();
+    const out = [];
+    for (const d of [...S.devices.values()].sort((a, b) => a.key.localeCompare(b.key))) {
+      if (S.solo.size && !S.solo.has(d.key)) continue;
+      const whole = !m || d.key.toLowerCase().includes(m) || nameOf(d).toLowerCase().includes(m);
+      const lanes = [...d.lanes.values()].filter((l) => {
+        if (l.role === 'setting') {
+          if (S.settings === 'none') return false;
+          if (S.settings === 'changed' && l.distinct < 2 && l.changes.length < 2) return false;
+        }
+        return whole || aliasOf(d, l.leaf).toLowerCase().includes(m) || l.leaf.toLowerCase().includes(m);
+      }).sort((a, b) => (a.role === b.role ? aliasOf(d, a.leaf).localeCompare(aliasOf(d, b.leaf)) : a.role === 'reading' ? -1 : 1));
+      if (whole || lanes.length) out.push({ d, lanes });
+    }
+    return out;
+  }
+
+  // ------------------------------------------------------------- the arrange window
+  const tracksEl = $('tracks');
+  const laneWidth = () => $('ruler').clientWidth;
+
+  function build() {
+    const shown = visible();
+    const signature = shown.map(({ d, lanes }) => `${d.key}${S.folded.has(d.key) ? '-' : '+'}:${lanes.map((l) => l.leaf).join(',')}`).join('|');
+    if (signature === S.signature) return;
+    if (tracksEl.contains(document.activeElement) && document.activeElement.tagName === 'INPUT') return;   // never under a hand
+    S.signature = signature;
+    if (!shown.length) {
+      tracksEl.innerHTML = `<div class="empty">${S.devices.size ? 'Nothing matches.' : 'Nothing recorded in this window yet.'}</div>`;
+      return;
+    }
+    tracksEl.innerHTML = shown.map(({ d, lanes }, i) => {
+      const tone = TONES[[...S.devices.keys()].sort().indexOf(d.key) % TONES.length];
+      const named = !!(S.setups[d.key] && S.setups[d.key].name);
+      return `<div class="track${S.folded.has(d.key) ? ' folded' : ''}" data-device="${esc(d.key)}" style="--tone:${tone}">
+        <div class="row dev"><div class="head">
+          <div class="line1">
+            <button class="fold" title="Fold / unfold its lanes">${S.folded.has(d.key) ? '▸' : '▾'}</button>
+            <input class="name${named ? '' : ' auto'}" data-field="name" value="${esc(nameOf(d))}" title="What you call this device — saved, timestamped">
+            <button class="solo${S.solo.has(d.key) ? ' on' : ''}" title="Solo: show only soloed tracks">S</button>
+          </div>
+          <div class="key">${esc(d.key)} · ${lanes.length} lanes</div><span class="said"></span>
+        </div><canvas data-kind="ticks"></canvas></div>
+        ${lanes.map((l) => {
+          const aliased = !!aliasesOf(d)[l.leaf];
+          return `<div class="row lane ${l.role}" data-leaf="${esc(l.leaf)}"><div class="head">
+            <div class="line1">
+              <input class="name${aliased ? '' : ' auto'}" data-field="alias" value="${esc(aliasOf(d, l.leaf))}"
+                     title="What this value is measuring — type to name it, empty to forget (${esc(l.leaf)})">
+              <span class="value"></span>
+            </div>
+            <div class="leaf">${esc(l.leaf)}</div><span class="said"></span>
+          </div><canvas data-kind="${l.kind}"></canvas></div>`;
+        }).join('')}
+      </div>`;
+    }).join('');
+  }
+
+  function laneOf(rowEl) {
+    const d = S.devices.get(rowEl.closest('.track').dataset.device);
+    return d && rowEl.dataset.leaf ? [d, d.lanes.get(rowEl.dataset.leaf)] : [d, null];
+  }
+
+  // value of a lane at a time: the bucket holding it, or the last word said before it
+  function valueAt(lane, t) {
+    if (lane.kind === 'numeric') {
+      const live = lane.live.filter((p) => p[0] <= t).pop();
+      const s = lane.series;
+      let lo = 0, hi = s.length - 1, at = -1;
+      while (lo <= hi) { const mid = (lo + hi) >> 1; if (s[mid][0] <= t) { at = mid; lo = mid + 1; } else hi = mid - 1; }
+      const b = at >= 0 && t - s[at][0] <= lane.bucket * 1.5 ? s[at] : null;
+      if (live && (!b || live[0] >= b[0])) return t - live[0] <= LIVE_EVERY_MS / 1000 * 3 ? live[1] : null;
+      return b ? b[1] : null;
+    }
+    const c = lane.changes.filter((p) => p[0] <= t).pop();
+    return c ? c[1] : null;
+  }
+
+  function writeValues() {
+    tracksEl.querySelectorAll('.row.lane').forEach((rowEl) => {
+      const [d, lane] = laneOf(rowEl);
+      const el = rowEl.querySelector('.value');
+      if (!lane || !el) return;
+      let value, cls = '';
+      if (S.scrub != null) { value = valueAt(lane, S.scrub); cls = 'scrub'; }
+      else {
+        const live = S.live[d.key];
+        const r = live && live.rows[lane.leaf];
+        value = r ? r.value : lane.now;
+        if (!r) cls = 'stale';
+      }
+      const n = lane.kind === 'numeric' ? num(value) : null;
+      const text = n != null ? fmt(n, lane.unit) : (value == null || value === '' ? '—' : String(value));
+      const unit = n != null && Math.abs(n) < OVERLOAD ? lane.unit : '';
+      el.className = `value ${cls}`;
+      el.innerHTML = `${esc(text.length > 24 ? text.slice(0, 23) + '…' : text)}${unit ? `<span class="unit">${esc(unit)}</span>` : ''}`;
+      el.title = String(value ?? '');
+    });
+  }
+
+  function sized(canvas) {
+    const dpr = window.devicePixelRatio || 1;
+    const w = canvas.clientWidth, h = canvas.clientHeight;
+    if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
+      canvas.width = Math.round(w * dpr);
+      canvas.height = Math.round(h * dpr);
+    }
+    const g = canvas.getContext('2d');
+    g.setTransform(dpr, 0, 0, dpr, 0, 0);
+    g.clearRect(0, 0, w, h);
+    return [g, w, h];
+  }
+
+  function grid(g, w, h) {
+    const step = niceStep(w);
+    g.strokeStyle = 'rgba(255,255,255,.035)';
+    g.beginPath();
+    for (let t = Math.ceil(view.from / step) * step; t < view.to; t += step) {
+      const x = Math.round(X(t, w)) + 0.5;
+      g.moveTo(x, 0); g.lineTo(x, h);
+    }
+    g.stroke();
+    const n = now();
+    if (n >= view.from && n <= view.to) { g.fillStyle = 'rgba(229,72,77,.5)'; g.fillRect(X(n, w) - 0.5, 0, 1, h); }
+  }
+
+  const X = (t, w) => ((t - view.from) / (view.to - view.from)) * w;
+
+  function drawTicks(canvas, d) {
+    const [g, w, h] = sized(canvas);
+    grid(g, w, h);
+    g.fillStyle = getComputedStyle(canvas.closest('.track')).getPropertyValue('--tone') || '#f4902c';
+    for (const t of d.ticks) { if (t < view.from || t > view.to) continue; g.fillRect(X(t, w), 5, 2, h - 10); }
+    g.fillStyle = '#e5484d';
+    for (const a of d.attention) {
+      if (a.ts < view.from || a.ts > view.to) continue;
+      g.beginPath(); g.arc(X(a.ts, w), h / 2, 4, 0, Math.PI * 2); g.fill();
+    }
+  }
+
+  function drawNumeric(canvas, lane, tone) {
+    const [g, w, h] = sized(canvas);
+    grid(g, w, h);
+    const inView = lane.series.filter((b) => b[0] + lane.bucket >= view.from && b[0] <= view.to);
+    const live = lane.live.filter((p) => p[0] >= view.from && p[0] <= view.to);
+    let lo = Infinity, hi = -Infinity;
+    for (const b of inView) if (Math.abs(b[3]) < OVERLOAD && Math.abs(b[2]) < OVERLOAD) { lo = Math.min(lo, b[2]); hi = Math.max(hi, b[3]); }
+    for (const p of live) if (Math.abs(p[1]) < OVERLOAD) { lo = Math.min(lo, p[1]); hi = Math.max(hi, p[1]); }
+    if (!Number.isFinite(lo)) {
+      g.fillStyle = '#555'; g.font = '10px ui-monospace, monospace';
+      if (inView.length) { g.fillStyle = '#e5484d'; g.fillText('OL — overload', 6, h / 2 + 3); }
+      return;
+    }
+    if (hi === lo) { const pad = Math.abs(hi) * 0.1 || 1; lo -= pad; hi += pad; }
+    const padY = 4;
+    const Y = (v) => h - padY - ((v - lo) / (hi - lo)) * (h - 2 * padY);
+    // min/max band, one column per bucket
+    g.fillStyle = tone + '40';
+    for (const b of inView) {
+      if (Math.abs(b[3]) >= OVERLOAD) { g.fillStyle = '#e5484d'; g.fillRect(X(b[0], w), 0, Math.max(1, X(b[0] + lane.bucket, w) - X(b[0], w)), 3); g.fillStyle = tone + '40'; continue; }
+      const x0 = X(b[0], w), x1 = Math.max(x0 + 1, X(b[0] + lane.bucket, w));
+      g.fillRect(x0, Y(b[3]), x1 - x0, Math.max(1, Y(b[2]) - Y(b[3])));
+    }
+    // mean line, broken where nothing was recorded
+    g.strokeStyle = tone; g.lineWidth = 1.5; g.beginPath();
+    let prev = null;
+    const points = inView.filter((b) => Math.abs(b[1]) < OVERLOAD).map((b) => [b[0] + lane.bucket / 2, b[1]])
+      .concat(live.filter((p) => Math.abs(p[1]) < OVERLOAD));
+    points.sort((a, b) => a[0] - b[0]);
+    // a value read once a round (ROUND ROBIN) is joined across its own rhythm, not broken into dashes:
+    // the gap that breaks the line is three times its usual spacing
+    const spacing = points.slice(1).map((p, i) => p[0] - points[i][0]).sort((a, b) => a - b);
+    const usual = spacing.length ? spacing[spacing.length >> 1] : 0;
+    const gap = Math.max(lane.bucket * 2.5, usual * 3, 30);
+    for (const [t, v] of points) {
+      const x = X(t, w), y = Y(v);
+      if (prev == null || t - prev > gap) g.moveTo(x, y); else g.lineTo(x, y);
+      prev = t;
+    }
+    g.stroke();
+    // and every point it has, so a lone reading is still seen
+    if (points.length < w / 3) {
+      g.fillStyle = tone;
+      for (const [t, v] of points) g.fillRect(X(t, w) - 1.5, Y(v) - 1.5, 3, 3);
+    }
+    // its scale, quietly at the right
+    if (h > 30) {
+      g.fillStyle = '#777'; g.font = '9px ui-monospace, monospace'; g.textAlign = 'right';
+      g.fillText(`${fmt(hi, lane.unit)}${lane.unit || ''}`, w - 4, 10);
+      g.fillText(`${fmt(lo, lane.unit)}${lane.unit || ''}`, w - 4, h - 3);
+      g.textAlign = 'left';
+    }
+  }
+
+  function drawText(canvas, lane) {
+    const [g, w, h] = sized(canvas);
+    grid(g, w, h);
+    const c = lane.changes;
+    g.font = '10px ui-monospace, monospace'; g.textBaseline = 'middle';
+    for (let i = 0; i < c.length; i++) {
+      const t0 = c[i][0];
+      const t1 = i + 1 < c.length ? c[i + 1][0] : Math.max(lane.lastTs, view.follow ? now() : 0);
+      if (t1 < view.from || t0 > view.to) continue;
+      const x0 = Math.max(0, X(t0, w)), x1 = Math.min(w, X(t1, w));
+      const hu = hue(c[i][1]);
+      g.fillStyle = `hsla(${hu},45%,45%,.55)`;
+      g.fillRect(x0, 2, Math.max(1, x1 - x0 - 1), h - 4);
+      g.fillStyle = `hsl(${hu},60%,70%)`;
+      g.fillRect(x0, 2, 1, h - 4);
+      if (x1 - x0 > 24) {
+        g.save(); g.beginPath(); g.rect(x0, 0, x1 - x0 - 3, h); g.clip();
+        g.fillStyle = '#eee'; g.fillText(c[i][1] === '' ? '(empty)' : c[i][1], x0 + 4, h / 2);
+        g.restore();
+      }
+    }
+  }
+
+  function draw() {
+    drawRuler();
+    tracksEl.querySelectorAll('.track').forEach((trackEl) => {
+      const d = S.devices.get(trackEl.dataset.device);
+      if (!d) return;
+      const tone = getComputedStyle(trackEl).getPropertyValue('--tone').trim() || '#f4902c';
+      drawTicks(trackEl.querySelector('canvas[data-kind=ticks]'), d);
+      if (S.folded.has(d.key)) return;
+      trackEl.querySelectorAll('.row.lane').forEach((rowEl) => {
+        const lane = d.lanes.get(rowEl.dataset.leaf);
+        const canvas = rowEl.querySelector('canvas');
+        if (!lane || !canvas) return;
+        if (lane.kind === 'numeric') drawNumeric(canvas, lane, tone); else drawText(canvas, lane);
+      });
+    });
+    writeValues();
+  }
+
+  // ------------------------------------------------------------- the ruler
+  function niceStep(w) {
+    const want = (view.to - view.from) / Math.max(1, w / 110);
+    return STEPS.find((s) => s >= want) || 86400 * Math.ceil(want / 86400);
+  }
+  function label(t, step) {
+    const d = new Date(t * 1000);
+    if (step >= 86400) return d.toLocaleDateString();
+    if (step >= 60) return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  }
+  function drawRuler() {
+    const canvas = $('ruler');
+    const [g, w, h] = sized(canvas);
+    const step = niceStep(w);
+    g.strokeStyle = '#444'; g.fillStyle = '#aaa'; g.font = '10px ui-monospace, monospace'; g.textBaseline = 'top';
+    g.beginPath();
+    for (let t = Math.ceil(view.from / step) * step; t < view.to; t += step) {
+      const x = Math.round(X(t, w)) + 0.5;
+      g.moveTo(x, h - 8); g.lineTo(x, h);
+      g.fillText(label(t, step), x + 3, 4);
+    }
+    const minor = step / 5;
+    for (let t = Math.ceil(view.from / minor) * minor; t < view.to; t += minor) {
+      const x = Math.round(X(t, w)) + 0.5;
+      g.moveTo(x, h - 3); g.lineTo(x, h);
+    }
+    g.stroke();
+    const n = now();
+    if (n >= view.from && n <= view.to) { g.fillStyle = '#e5484d'; g.fillRect(X(n, w) - 1, 0, 2, h); }
+  }
+
+  // ------------------------------------------------------------- moving through time
+  let seriesTimer = null;
+  function setView(from, to, follow) {
+    const min = 10, max = 30 * 86400;
+    let span = Math.min(max, Math.max(min, to - from));
+    view.follow = !!follow;
+    if (view.follow) { to = now(); from = to - span; }
+    else if (to > now() + span * 0.05) { to = now() + span * 0.02; from = to - span; }
+    view.from = from; view.to = to; view.span = span;
+    $('follow').classList.toggle('on', view.follow);
+    document.querySelectorAll('[data-span]').forEach((b) => b.classList.toggle('on', Math.abs(Number(b.dataset.span) - span) < 1));
+    draw();
+    // fetch again when the view leaves what was fetched, or zooms in far enough to want finer buckets
+    const f = S.fetched;
+    const finer = f && Number.isFinite(f.to) ? (f.to - f.from) / span > 3 : (now() - (f ? f.from : 0)) / span > 3;
+    if (!f || from < f.from || (Number.isFinite(f.to) && to > f.to) || finer) {
+      clearTimeout(seriesTimer);
+      seriesTimer = setTimeout(() => refresh(true), 250);
+    }
+  }
+
+  function zoom(factor, at) {
+    if (view.follow && at == null) { setView(view.to - view.span * factor, view.to, true); return; }   // LIVE zooms about now
+    const t = at ?? (view.from + view.to) / 2;
+    const from = t - (t - view.from) * factor, to = t + (view.to - t) * factor;
+    setView(from, to, view.follow && factor >= 1);
+  }
+
+  const timeAtClient = (clientX) => {
+    const box = $('ruler').getBoundingClientRect();
+    return view.from + ((clientX - box.left) / box.width) * (view.to - view.from);
+  };
+
+  // ------------------------------------------------------------- refreshing
+  let busy = false, again = null;
+  async function refresh(series) {
+    if (busy) { again = again || series; return; }   // one at a time; the last ask runs after
+    busy = true;
+    try {
+      if (view.follow) { view.to = now(); view.from = view.to - view.span; }
+      await loadIndex();
+      if (series || !S.fetched) await loadSeries();
+      await loadLive().catch(() => {});
+      build();
+      draw();
+      status();
+    } catch (err) {
+      $('status').innerHTML = `<span class="flag">The recorder did not answer — ${esc(err.message)}</span>`;
+    } finally {
+      busy = false;
+      if (again != null) { const s = again; again = null; refresh(s); }
+    }
+  }
+
+  function status() {
+    const shown = visible();
+    const lanes = shown.reduce((n, s) => n + s.lanes.length, 0);
+    const c = S.counts;
+    $('status').innerHTML = `<b>${shown.length}</b> tracks · <b>${lanes}</b> lanes`
+      + (c ? ` · <b>${c.rigs.toLocaleString()}</b> snapshots since start` : '');
+  }
+
+  setInterval(() => {
+    $('clock').textContent = new Date().toLocaleTimeString();
+    if (view.follow) { view.to = now(); view.from = view.to - view.span; draw(); }
+  }, 1000);
+  setInterval(async () => {
+    try { await loadLive(); if (!view.follow) writeValues(); } catch (_) { /* next time */ }
+  }, LIVE_EVERY_MS);
+  setInterval(() => refresh(view.follow), SERIES_EVERY_MS);
+
+  // ------------------------------------------------------------- naming
+  async function save(input) {
+    const trackEl = input.closest('.track');
+    const key = trackEl.dataset.device;
+    const d = S.devices.get(key);
+    const rowEl = input.closest('.row');
+    const said = rowEl.querySelector('.said');
+    const value = input.value.trim();
+    const body = { device: key };
+    if (input.dataset.field === 'name') {
+      if (value === nameOf(d)) return;
+      body.name = value === autoName(key) ? '' : value;
+    } else {
+      const leaf = rowEl.dataset.leaf;
+      const had = aliasesOf(d)[leaf] || '';
+      const next = value === autoAlias(leaf) ? '' : value;
+      if (next === had) { input.value = aliasOf(d, leaf); return; }
+      body.aliases = { [leaf]: next };
+    }
+    said.textContent = 'saving…';
+    try {
+      const setup = await getJson(`${API}/setup`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      S.setups[key] = setup;
+      said.textContent = 'saved';
+      setTimeout(() => { if (said.textContent === 'saved') said.textContent = ''; }, 1500);
+      if (input.dataset.field === 'name') { input.value = nameOf(d); input.classList.toggle('auto', !setup.name); }
+      else { input.value = aliasOf(d, rowEl.dataset.leaf); input.classList.toggle('auto', !(setup.aliases || {})[rowEl.dataset.leaf]); }
+    } catch (err) {
+      said.textContent = `not saved — ${err.message}`;
+    }
+  }
+
+  tracksEl.addEventListener('keydown', (e) => {
+    if (e.target.tagName !== 'INPUT') return;
+    if (e.key === 'Enter') e.target.blur();
+    if (e.key === 'Escape') {
+      const d = S.devices.get(e.target.closest('.track').dataset.device);
+      const leaf = e.target.closest('.row').dataset.leaf;
+      e.target.value = e.target.dataset.field === 'name' ? nameOf(d) : aliasOf(d, leaf);
+      e.target.blur();
+    }
+  });
+  tracksEl.addEventListener('focusout', (e) => { if (e.target.tagName === 'INPUT') save(e.target).then(() => { build(); draw(); }); });
+
+  tracksEl.addEventListener('click', (e) => {
+    const trackEl = e.target.closest('.track');
+    if (!trackEl) return;
+    const key = trackEl.dataset.device;
+    if (e.target.classList.contains('fold')) {
+      if (S.folded.has(key)) S.folded.delete(key); else S.folded.add(key);
+      keep('folded', [...S.folded]);
+    } else if (e.target.classList.contains('solo')) {
+      if (S.solo.has(key)) S.solo.delete(key); else S.solo.add(key);
+    } else return;
+    S.signature = '';
+    build(); draw(); status();
+  });
+
+  // ------------------------------------------------------------- scrubbing and zooming with the mouse
+  const cursor = $('cursor');
+  function showCursor(clientX) {
+    const box = $('ruler').getBoundingClientRect();
+    if (clientX < box.left || clientX > box.right) { hideCursor(); return; }
+    const arrange = $('arrange').getBoundingClientRect();
+    cursor.hidden = false;
+    cursor.style.left = `${clientX - arrange.left}px`;
+    S.scrub = timeAtClient(clientX);
+    const d = new Date(S.scrub * 1000);
+    $('cursor-time').textContent = `${d.toLocaleDateString()} ${d.toLocaleTimeString()}`;
+    writeValues();
+  }
+  function hideCursor() { cursor.hidden = true; S.scrub = null; writeValues(); }
+  tracksEl.addEventListener('mousemove', (e) => { if (!e.target.closest('.head')) showCursor(e.clientX); else if (S.scrub != null) hideCursor(); });
+  tracksEl.addEventListener('mouseleave', hideCursor);
+
+  tracksEl.addEventListener('wheel', (e) => {
+    if (e.ctrlKey || e.metaKey) {
+      e.preventDefault();
+      zoom(e.deltaY > 0 ? 1.25 : 0.8, timeAtClient(e.clientX));
+    } else if (e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY)) {
+      e.preventDefault();
+      const dt = ((e.shiftKey ? e.deltaY : e.deltaX) / laneWidth()) * (view.to - view.from);
+      setView(view.from + dt, view.to + dt, false);
+    }
+  }, { passive: false });
+
+  let drag = null;
+  const ruler = $('ruler');
+  ruler.addEventListener('mousedown', (e) => { drag = { x: e.clientX, t: timeAtClient(e.clientX) }; });
+  window.addEventListener('mousemove', (e) => {
+    if (!drag) { if (e.target === ruler) showCursor(e.clientX); return; }
+    const arrange = $('arrange').getBoundingClientRect();
+    const a = Math.min(drag.x, e.clientX), b = Math.max(drag.x, e.clientX);
+    const sel = $('select');
+    sel.hidden = b - a < 4;
+    sel.style.left = `${a - arrange.left}px`;
+    sel.style.width = `${b - a}px`;
+  });
+  window.addEventListener('mouseup', (e) => {
+    if (!drag) return;
+    const t = timeAtClient(e.clientX);
+    if (Math.abs(e.clientX - drag.x) >= 4) setView(Math.min(drag.t, t), Math.max(drag.t, t), false);
+    drag = null;
+    $('select').hidden = true;
+  });
+  ruler.addEventListener('dblclick', () => setView(0, view.span = Number(document.querySelector('[data-span].on')?.dataset.span || 3600), true));
+  ruler.addEventListener('mouseleave', () => { if (!drag) hideCursor(); });
+
+  // ------------------------------------------------------------- the transport
+  document.querySelectorAll('[data-span]').forEach((b) => b.addEventListener('click', () => {
+    const span = Number(b.dataset.span);
+    S.fetched = null;
+    setView(now() - span, now(), true);
+  }));
+  $('follow').addEventListener('click', () => setView(view.from, view.from + view.span, !view.follow));
+  $('zoom-in').addEventListener('click', () => zoom(0.5));
+  $('zoom-out').addEventListener('click', () => zoom(2));
+  $('settings').addEventListener('change', (e) => { S.settings = e.target.value; keep('settings', S.settings); build(); draw(); status(); });
+  let typing = null;
+  $('match').addEventListener('input', (e) => {
+    clearTimeout(typing);
+    typing = setTimeout(() => { S.match = e.target.value; build(); draw(); status(); }, 200);
+  });
+  new ResizeObserver(() => draw()).observe(tracksEl);
+
+  // ------------------------------------------------------------- start
+  const params = new URLSearchParams(location.search);
+  S.settings = remember('settings', 'changed');
+  $('settings').value = S.settings;
+  S.match = params.get('match') || '';
+  $('match').value = S.match;
+  const span = Number(params.get('span')) || 3600;
+  view.span = span; view.to = now(); view.from = view.to - span;
+  document.querySelectorAll('[data-span]').forEach((b) => b.classList.toggle('on', Number(b.dataset.span) === span));
+  refresh(true);
+})();
