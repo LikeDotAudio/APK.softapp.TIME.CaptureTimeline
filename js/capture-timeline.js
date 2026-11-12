@@ -109,6 +109,7 @@
     settings: 'changed',
     logTime: remember('logTime', true),
     gantivity: remember('gantivity', true),
+    smooth: remember('smooth', 0),   // seconds of moving average on the numeric lanes; 0 = the readings as read
     match: '',
     signature: '',
     scrub: null,
@@ -631,6 +632,15 @@
     if (on) loadReads(true).then(draw).catch(() => {});
   }
   $('gantivity').addEventListener('click', () => setGantivity(!S.gantivity));
+  // ≈ SMOOTH: a centred moving average over that many seconds on every numeric lane, the readings faint under it
+  function setSmooth(sec) {
+    S.smooth = Number(sec) > 0 ? Number(sec) : 0;
+    keep('smooth', S.smooth);
+    $('smooth').value = String(S.smooth);
+    $('smooth').classList.toggle('on', S.smooth > 0);
+    draw();
+  }
+  $('smooth').addEventListener('change', (e) => setSmooth(e.target.value));
   $('time-log').addEventListener('click', () => setTimeAxis(true));
   $('time-lin').addEventListener('click', () => setTimeAxis(false));
   $('settings').addEventListener('change', (e) => { S.settings = e.target.value; keep('settings', S.settings); build(); draw(); status(); });
@@ -650,6 +660,10 @@
   if (params.has('log')) S.logTime = params.get('log') !== '0';
   $('time-log').classList.toggle('on', S.logTime);
   $('time-lin').classList.toggle('on', !S.logTime);
+  if (params.has('smooth')) S.smooth = Math.max(0, Number(params.get('smooth')) || 0);
+  if (![...$('smooth').options].some((o) => Number(o.value) === S.smooth)) $('smooth').add(new Option(`≈ ${S.smooth} s`, String(S.smooth)));
+  $('smooth').value = String(S.smooth);
+  $('smooth').classList.toggle('on', S.smooth > 0);
   if (params.has('gantivity')) S.gantivity = params.get('gantivity') !== '0';
   $('gantivity').classList.toggle('on', S.gantivity);
   const span = Number(params.get('span')) || 3600;

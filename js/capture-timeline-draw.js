@@ -3,7 +3,8 @@
 
 /*
  * CAPTURE TIMELINE — drawing: the time axis (linear and log), the grid and the
- * ruler, the dead zones and haze, a numeric lane (band and mean), a word lane,
+ * ruler, the dead zones and haze, a numeric lane (band and mean, smoothed on
+ * request), a word lane,
  * the Gantivity clips and the activity lane.
  *
  * Split out of js/capture-timeline.js (ROAD-3769), whose IIFE these were
@@ -134,7 +135,6 @@ window.CaptureTimelineDraw = function (c) {
       g.fillRect(x0, Y(b[3]), x1 - x0, Math.max(1, Y(b[2]) - Y(b[3])));
     }
     // mean line, broken where nothing was recorded — and at every gap (the store's NULL)
-    g.strokeStyle = tone; g.lineWidth = 1.5; g.beginPath();
     const points = inView.filter((b) => Math.abs(b[1]) < OVERLOAD).map((b) => [b[0] + lane.bucket / 2, b[1]])
       .concat(live.filter((p) => Math.abs(p[1]) < OVERLOAD));
     points.sort((a, b) => a[0] - b[0]);
@@ -145,10 +145,20 @@ window.CaptureTimelineDraw = function (c) {
     const gap = Math.max(lane.bucket * 2.5, usual * 3, 30);
     const gaps = lane.changes.filter((c) => c[1] == null).map((c) => c[0]).concat(d && d.gaps.get(lane.leaf) || []);
     const xOf = (t) => X(t, w);
-    for (const seg of G.segments(points, gaps, gap)) {
-      G.decimate(seg, xOf).forEach(([t, v], i) => { const x = X(t, w), y = Y(v); if (i) g.lineTo(x, y); else g.moveTo(x, y); });
+    const segs = G.segments(points, gaps, gap);
+    const line = (list) => {
+      g.beginPath();
+      for (const seg of list) G.decimate(seg, xOf).forEach(([t, v], i) => { const x = X(t, w), y = Y(v); if (i) g.lineTo(x, y); else g.moveTo(x, y); });
+      g.stroke();
+    };
+    // SMOOTH (S.smooth seconds): the readings stay drawn, faint, under their moving average —
+    // a smoothed line is derived, never shown as if it were what the unit said
+    if (S.smooth > 0) {
+      g.strokeStyle = tone + '59'; g.lineWidth = 1; line(segs);
+      g.strokeStyle = tone; g.lineWidth = 1.75; line(segs.map((seg) => G.smooth(seg, S.smooth)));
+    } else {
+      g.strokeStyle = tone; g.lineWidth = 1.5; line(segs);
     }
-    g.stroke();
     // and every point it has, so a lone reading is still seen
     if (points.length < w / 3) {
       g.fillStyle = tone;
@@ -160,6 +170,7 @@ window.CaptureTimelineDraw = function (c) {
       g.fillStyle = '#777'; g.font = '9px ui-monospace, monospace'; g.textAlign = 'right';
       g.fillText(`${fmt(hi, lane.unit)}${lane.unit || ''}`, w - 4, 10);
       g.fillText(`${fmt(lo, lane.unit)}${lane.unit || ''}`, w - 4, h - 3);
+      if (S.smooth > 0 && h > 44) g.fillText(`~${smoothLabel(S.smooth)} mean`, w - 4, h / 2 + 3);
       g.textAlign = 'left';
     }
   }
@@ -237,6 +248,7 @@ window.CaptureTimelineDraw = function (c) {
     : typeof r.value === 'number' ? `${fmt(r.value, lane.unit)}${Math.abs(r.value) < OVERLOAD ? lane.unit || '' : ''}`
     : r.value === '' ? '(empty)' : String(r.value));
   const stamp = (t) => new Date(t * 1000).toLocaleTimeString();
+  const smoothLabel = (sec) => (sec >= 60 ? `${+(sec / 60).toFixed(1)} m` : `${sec} s`);
 
   /* The CLIPS of one lane, the way an edit window draws them: a rounded
      block from the run's first reading to the reading that changed it, a

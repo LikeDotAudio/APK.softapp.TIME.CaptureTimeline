@@ -179,3 +179,21 @@ test('an open session survives the recorder\'s 10 s status cadence: haze only af
   assert.equal(G.sessionClips(s, 98 + 25, 98).length, 1, 'status 25 s old: still recording');
   assert.equal(G.sessionClips(s, 98 + G.SESSION_QUIET_S + 5, 98)[1].kind, 'haze');
 });
+
+// ------------------------------------------------------------- SMOOTH
+
+test('smooth: a centred time window mean, the same stretch of time at any cadence', () => {
+  const out = G.smooth([[0, 0], [1, 10], [2, 0], [3, 10], [4, 0]], 2);
+  assert.deepEqual(out.map((p) => p[0]), [0, 1, 2, 3, 4], 'timestamps kept');
+  assert.deepEqual(out.map((p) => +p[1].toFixed(3)), [5, 3.333, 6.667, 3.333, 5]);
+  // uneven: a burst at 10..10.3 and a lone point at 20 are each averaged only with their own neighbours
+  const uneven = G.smooth([[10, 1], [10.1, 3], [10.2, 5], [20, 100]], 1);
+  assert.equal(uneven[1][1], 3);
+  assert.equal(uneven[3][1], 100, 'nothing within ±0.5 s but itself');
+});
+
+test('smooth: off, or too few points, is the points themselves', () => {
+  const p = [[0, 1], [1, 2], [2, 3]];
+  assert.equal(G.smooth(p, 0), p);
+  assert.equal(G.smooth(p.slice(0, 2), 5).length, 2);
+});

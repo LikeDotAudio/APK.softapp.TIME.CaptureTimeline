@@ -186,6 +186,25 @@
     return out;
   }
 
+  /* SMOOTH a segment: each point [ts, v] becomes the mean of every point within
+     `window` seconds centred on it (ts ± window/2). Time-weighted by presence,
+     not by index, so an uneven cadence (ROUND ROBIN, a FOCUS burst) averages
+     over the same stretch of time everywhere. Run per segment: never across a
+     gap. window ≤ 0, or fewer than three points, gives the points back. O(n). */
+  function smooth(points, window) {
+    if (!(window > 0) || points.length < 3) return points;
+    const half = window / 2;
+    const out = new Array(points.length);
+    let lo = 0, hi = 0, sum = 0;
+    for (let i = 0; i < points.length; i++) {
+      const t = points[i][0];
+      while (hi < points.length && points[hi][0] <= t + half) { sum += points[hi][1]; hi += 1; }
+      while (points[lo][0] < t - half) { sum -= points[lo][1]; lo += 1; }
+      out[i] = [t, sum / (hi - lo)];
+    }
+    return out;
+  }
+
   /* The run holding t (from ≤ t ≤ to), or null — between clips nothing was heard. */
   function runAt(list, t) {
     let lo = 0, hi = list.length - 1, at = -1;
@@ -276,7 +295,7 @@
 
   const G = {
     RUN_TOLERANCE, RUN_GAP_FACTOR, RUN_GAP_MIN_S, ACTIVITY_GAP_S, QUIET_AFTER_S, SESSION_QUIET_S, GAP,
-    valueOf, isNull, isGap, same, usualSpacing, runs, runAt, segments, decimate, exchangeOf, activity, held, sessionClips, duration,
+    valueOf, isNull, isGap, same, usualSpacing, runs, runAt, segments, smooth, decimate, exchangeOf, activity, held, sessionClips, duration,
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = G;
   else root.Gantivity = G;

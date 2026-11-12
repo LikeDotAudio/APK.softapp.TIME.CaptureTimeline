@@ -25,6 +25,7 @@ button, select, input[type=search] { background: var(--ground); color: var(--ink
 input[type=search] { cursor: text; min-width: 180px; }
 button.on { background: var(--accent); color: #111; border-color: var(--accent); font-weight: 700; }
 #follow.on { background: var(--dead); border-color: var(--dead); color: #fff; }
+select#smooth.on { border-color: var(--accent); color: var(--accent); font-weight: 700; }
 .clock { font-family: ui-monospace, Menlo, Consolas, monospace; color: var(--ink); }
 .status { margin-left: auto; color: var(--dim); }
 .status b { color: var(--ink); }

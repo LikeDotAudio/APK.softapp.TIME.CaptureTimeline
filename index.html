@@ -50,6 +50,16 @@
       <button id="time-lin" title="Linear time: every second the same width">Linear t</button>
     </div>
     <button id="gantivity" class="on" title="GANTIVITY chart: each run of one value is a clip named by it, answers that said nothing are hazed clips, and every track has an activity lane (asked / answering / idle)">▤ Gantivity</button>
+    <select id="smooth" title="SMOOTH the numeric lanes: a centred moving average over this many seconds, drawn over the readings (which stay, faint). Never crosses a gap.">
+      <option value="0" selected>≈ Smooth off</option>
+      <option value="1">≈ 1 s</option>
+      <option value="5">≈ 5 s</option>
+      <option value="10">≈ 10 s</option>
+      <option value="30">≈ 30 s</option>
+      <option value="60">≈ 1 m</option>
+      <option value="300">≈ 5 m</option>
+      <option value="900">≈ 15 m</option>
+    </select>
     <select id="settings" title="Which settings get a lane">
       <option value="changed" selected>Settings that changed</option>
       <option value="all">Every setting</option>
