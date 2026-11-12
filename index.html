@@ -19,6 +19,12 @@
        a clip named by it, a run of answers that said nothing a hazed clip, and
        an activity lane per track — when the unit was asked or answering.
 
+       F / K (owner 2026-11-12): two small buttons stacked beside every track's name.
+       F FOCUS — the recorder reads that unit back to back, one exchange in flight,
+       the row yellow, the light flashing once per answer. K KILL — nothing asked of
+       it, nothing it says kept, until K is let go. Held retained by the recorder
+       (POST /api/os/captures/focus|kill), hazed until it says it honours them.
+
        Reads only /api/os/captures* (WEB.OsApi): timeline (the devices and their
        rig ticks), peak (each value's series), reads (the raw rows behind the
        Gantivity clips), setups (aliases), recording (now). -->
@@ -69,6 +75,7 @@
 
   <script src="vendor/apk-graph-puck/apk-graph-puck.js"></script>
   <script src="js/gantivity.js"></script>
+  <script src="js/focus-kill.js"></script>
   <script src="js/capture-timeline.js"></script>
 </body>
 </html>

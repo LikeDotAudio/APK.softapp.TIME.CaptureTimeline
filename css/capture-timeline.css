@@ -41,9 +41,9 @@ button.on { background: var(--accent); color: #111; border-color: var(--accent);
 .overview h2 small { text-transform: none; letter-spacing: 0; font-weight: 400; color: #666; margin-left: 8px; }
 .ov-rows { overflow-y: auto; padding-bottom: 4px; }
 .ov-row { display: grid; grid-template-columns: var(--head) 1fr; height: 18px; }
-.ov-row .ov-name { padding: 0 8px 0 10px; border-right: 1px solid var(--edge); font-family: ui-monospace, Menlo, Consolas, monospace;
-                   font-size: 11px; color: #aaa; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; line-height: 18px;
-                   border-left: 4px solid var(--tone); }
+.ov-row .ov-head { display: flex; align-items: stretch; min-width: 0; border-right: 1px solid var(--edge); border-left: 4px solid var(--tone); }
+.ov-row .ov-name { flex: 1; min-width: 0; padding: 0 4px 0 10px; font-family: ui-monospace, Menlo, Consolas, monospace;
+                   font-size: 11px; color: #aaa; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; line-height: 18px; }
 .ov-row .ov-name:hover, .ov-row.parked .ov-name { color: var(--ink); }
 .ov-row canvas { width: 100%; height: 18px; display: block; cursor: pointer; }
 .tracks { flex: 1; overflow-y: auto; overflow-x: hidden; }
@@ -101,3 +101,32 @@ button.on { background: var(--accent); color: #111; border-color: var(--accent);
           border-left: 1px solid #9cd3ff; border-right: 1px solid #9cd3ff; pointer-events: none; z-index: 2; }
 
 @media (max-width: 700px) { :root { --head: 150px; } .lane .leaf, .dev .key { display: none; } }
+
+/* F (FOCUS) / K (KILL) — two tiny buttons stacked at the right of a track's name,
+   between the name and its lane; the head keeps its width, so the lanes lose none. */
+:root { --focus: #e5c84d; --kill: var(--dead); }
+.fk { display: flex; flex-direction: column; justify-content: center; gap: 1px; flex: none; width: 13px; }
+.fk-btn { width: 13px; padding: 0; border-radius: 2px; font: 700 7px/1 ui-monospace, Menlo, Consolas, monospace;
+          color: var(--dim); background: var(--ground); border: 1px solid var(--edge); text-align: center; }
+.fk-btn:hover { color: var(--ink); border-color: #555; }
+.ov-row .fk { margin-right: 2px; }
+.ov-row .fk-btn { height: 8px; }
+.track > .row.dev > .head { padding-right: 20px; }
+.track > .row.dev > .head > .fk { position: absolute; right: 3px; top: 3px; bottom: 3px; }
+.track > .row.dev > .head > .fk .fk-btn { flex: 1; max-height: 14px; font-size: 8px; }
+/* pressed, not yet proven by the recorder: haze until proven */
+.fk-btn.haze { border-style: dashed; opacity: .6; font-style: italic; }
+.fk-btn.refused { border-color: var(--dead); border-style: dashed; color: var(--dead); }
+.fk-btn[data-fk=focus].on { background: var(--focus); border-color: var(--focus); color: #111; }
+.fk-btn[data-fk=kill].on { background: var(--kill); border-color: var(--kill); color: #fff; }
+/* THE FOCUS LIGHT: one flash per answered exchange */
+.fk-btn[data-fk=focus].lit { background: #fff6c4; border-color: #fff; color: #111; box-shadow: 0 0 6px 1px var(--focus); }
+/* a focused row is yellow; a killed one reads killed */
+.ov-row.fk-focus .ov-name, .track.fk-focus > .row.dev .name { color: var(--focus); }
+.ov-row.fk-focus .ov-head, .track.fk-focus > .row.dev > .head { background: color-mix(in srgb, var(--focus) 12%, var(--panel)); }
+.ov-row.fk-killed .ov-name, .track.fk-killed > .row.dev .name { color: var(--dim); text-decoration: line-through; text-decoration-color: var(--kill); }
+.ov-row.fk-killed .ov-head, .track.fk-killed > .row.dev > .head { background: color-mix(in srgb, var(--kill) 10%, var(--panel)); }
+.ov-row.fk-killed canvas, .track.fk-killed canvas { opacity: .35; }
+.track.fk-killed > .row.dev .key::before { content: 'KILLED — not asked, not kept · '; color: var(--kill); font-weight: 700; }
+.fk-said-f { color: var(--focus); }
+.fk-said-k { color: var(--kill); }

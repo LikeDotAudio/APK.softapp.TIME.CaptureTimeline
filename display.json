@@ -9,6 +9,6 @@
   "kind": "web",
   "class": "artifact",
   "description": "CAPTURE TIMELINE — the capture recorder as a DAW arrange window: every recorded device a track, every value at that capture point a lane (numbers as curves, words as clips), each lane named by its alias — what it is measuring — kept timestamped in the device's setup, live values coming in.",
-  "requires": { "api": ["/api/os/captures"] },
+  "requires": { "api": ["/api/os/captures", "/api/os/captures/controls"] },
   "feeds": ["APK:OS/Recording"]
 }

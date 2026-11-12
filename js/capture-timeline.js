@@ -42,6 +42,18 @@
  * back to the summary drawing and the activity lane is hazed: not heard here.
  * Hover a clip: its value, start, end, how long, how many readings.
  *
+ * F / K (owner 2026-11-12: "two little buttons here beside the name, between
+ * the name and the timeline. Stacked: F on a button and K on a button"), on
+ * every Timelines row and every track header, keyed by the recorder's unit key
+ * (never an IP). F FOCUS: the recorder reads the unit back to back — one
+ * exchange in flight, behind the relay and any asker whose turn has come — the
+ * row turns yellow and the F light flashes once per ANSWERED exchange (a kept
+ * reply row, never a Write). K KILL: nothing of the recorder's own is asked of
+ * it and nothing it says is kept until K is let go; the row reads killed. Both
+ * are the recorder's (POST /api/os/captures/focus|kill, retained per unit;
+ * GET /api/os/captures/controls is what its status says it honours): a press is
+ * HAZED until the recorder says so. The arithmetic is js/focus-kill.js (`npm test`).
+ *
  * Mouse: drag on the ruler zooms into a stretch, double-click it for the whole
  * window; Ctrl/⌘ + wheel zooms around the cursor; Shift + wheel pans.
  */
@@ -57,6 +69,9 @@
   const STEPS = [1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200, 10800, 21600, 43200, 86400, 172800];
   const NO_PREFIX = /^(°|%|dB|ppm|bool)/i;
   const G = window.Gantivity;            // js/gantivity.js — runs, haze, activity
+  const FK = window.FocusKill;           // js/focus-kill.js — F / K states, the focus light
+  const FLASH_POLL_MS = 400;             // a focused unit's newest answers, this often
+  const FLASH_MS = 90;                   // one flash of the focus light: this long on, this long off
   /* The newest raw reads fetched per device for the Gantivity clips (the
      route caps a list at 20000). A busy DMM writes ~4000 rows an hour, Write /
      Read / Reply included, so this covers about two hours of the busiest unit;
@@ -79,6 +94,9 @@
     signature: '',
     scrub: null,
     park: null,               // { device, ts } the rig the playhead is parked on
+    // F / K: what the recorder says it honours, and this page's presses not yet proven
+    controls: { focus: new Set(), killed: new Set(), asked: { focus: new Map(), kill: new Map() }, loaded: false },
+    flash: new Map(),         // key -> { cursor, pending, lit, asking } the focus light of a focused unit
   };
 
   // ------------------------------------------------------------- small helpers
@@ -343,7 +361,7 @@
             <button class="fold" title="Fold / unfold its lanes">${S.folded.has(d.key) ? '▸' : '▾'}</button>
             <input class="name${named ? '' : ' auto'}" data-field="name" value="${esc(nameOf(d))}" title="What you call this device — saved, timestamped">
             <button class="solo${S.solo.has(d.key) ? ' on' : ''}" title="Solo: show only soloed tracks">S</button>
-          </div>
+          </div>${fkButtons()}
           <div class="key">${esc(d.key)} · ${lanes.length} lanes</div><span class="said"></span>
         </div><canvas data-kind="ticks"></canvas></div>
         ${S.gantivity ? `<div class="row act"><div class="head">
@@ -374,12 +392,13 @@
     if (sig === ovSignature) return;
     ovSignature = sig;
     ovEl.innerHTML = shown.length ? shown.map((d) => `<div class="ov-row" data-device="${esc(d.key)}" style="--tone:${toneOf(d.key)}">
-        <span class="ov-name" title="${esc(d.key)} — click: its track">${esc(nameOf(d))}</span><canvas></canvas></div>`).join('')
+        <div class="ov-head"><span class="ov-name" title="${esc(d.key)} — click: its track">${esc(nameOf(d))}</span>${fkButtons()}</div><canvas></canvas></div>`).join('')
       : `<div class="empty">${S.devices.size ? 'Nothing matches.' : 'Nothing captured in this window yet.'}</div>`;
   }
   function drawOverview() {
     ovEl.querySelectorAll('.ov-row').forEach((rowEl) => {
       const d = S.devices.get(rowEl.dataset.device);
+      paintControls(rowEl, rowEl.dataset.device);
       if (!d) return;
       const parked = S.park && S.park.device === d.key;
       rowEl.classList.toggle('parked', !!parked);
@@ -407,6 +426,8 @@
   ovEl.addEventListener('click', (e) => {
     const rowEl = e.target.closest('.ov-row');
     if (!rowEl) return;
+    const fk = e.target.closest('[data-fk]');
+    if (fk) { press(rowEl.dataset.device, fk.dataset.fk); return; }
     const d = S.devices.get(rowEl.dataset.device);
     if (!d) return;
     if (e.target.classList.contains('ov-name')) { const t = trackEl(d.key); if (t) t.scrollIntoView({ block: 'start', behavior: 'smooth' }); return; }
@@ -659,6 +680,7 @@
     tracksEl.querySelectorAll('.track').forEach((trackEl) => {
       const d = S.devices.get(trackEl.dataset.device);
       if (!d) return;
+      paintControls(trackEl, d.key);
       const tone = getComputedStyle(trackEl).getPropertyValue('--tone').trim() || '#f4902c';
       drawTicks(trackEl.querySelector('canvas[data-kind=ticks]'), d);
       if (S.folded.has(d.key)) return;
@@ -944,7 +966,7 @@
       await loadIndex();
       if (series || !S.fetched) await loadSeries();
       // the reads ask again from scratch by themselves when the window reaches further back than they do
-      await Promise.all([loadLive().catch(() => {}), loadReads(false).catch(() => {})]);
+      await Promise.all([loadLive().catch(() => {}), loadReads(false).catch(() => {}), loadControls().catch(() => {})]);
       build();
       buildOverview();
       draw();
@@ -961,8 +983,11 @@
     const shown = visible();
     const lanes = shown.reduce((n, s) => n + s.lanes.length, 0);
     const c = S.counts;
+    const k = S.controls.killed.size, f = [...S.controls.focus].filter((key) => !S.controls.killed.has(key)).length;
     $('status').innerHTML = `<b>${shown.length}</b> tracks · <b>${lanes}</b> lanes`
-      + (c ? ` · <b>${c.rigs.toLocaleString()}</b> snapshots since start` : '');
+      + (c ? ` · <b>${c.rigs.toLocaleString()}</b> snapshots since start` : '')
+      + (f ? ` · <b class="fk-said-f">F ${f}</b> focused` : '')
+      + (k ? ` · <b class="fk-said-k">K ${k}</b> killed — not asked, not kept` : '');
   }
 
   setInterval(() => {
@@ -971,11 +996,125 @@
   }, 1000);
   setInterval(async () => {
     try {
-      await Promise.all([loadLive(), view.follow ? loadReads(false) : null]);   // LIVE: the clips grow with the newest reads
+      await Promise.all([loadLive(), view.follow ? loadReads(false) : null, loadControls().catch(() => {})]);   // LIVE: the clips grow with the newest reads
       if (view.follow) draw(); else writeValues();
     } catch (_) { /* next time */ }
   }, LIVE_EVERY_MS);
   setInterval(() => refresh(view.follow), SERIES_EVERY_MS);
+
+  // ------------------------------------------------------------- F (FOCUS) and K (KILL)
+  function fkButtons() {
+    return `<span class="fk" role="group" aria-label="Focus / kill">
+      <button class="fk-btn" data-fk="focus" aria-pressed="false">F</button>
+      <button class="fk-btn" data-fk="kill" aria-pressed="false">K</button></span>`;
+  }
+  const nowS = () => Date.now() / 1000;
+  function fkState(key, which) {
+    const honoured = which === 'focus' ? S.controls.focus.has(key) : S.controls.killed.has(key);
+    return FK.stateOf(honoured, S.controls.asked[which].get(key) || null, nowS());
+  }
+  const FK_TITLE = {
+    focus: {
+      off: 'FOCUS: the recorder reads this unit as fast as the bench allows — back to back, one exchange in flight — and this light flashes per answer',
+      on: 'FOCUSED: read back to back; the light flashes once per answer · press to put it back on its own cadence',
+      'asking-on': 'asked the recorder to focus — hazed until it says so', 'asking-off': 'asked the recorder to let go of the focus — hazed until it says so',
+      refused: 'the recorder never said it focused this unit — is Agent-CAPTURE_RECORDER up? Press to ask again',
+    },
+    kill: {
+      off: 'KILL: stop recording and reading this unit — nothing asked of it (RECORD, NAB ALL, READ ALWAYS, ROUND ROBIN, traces), nothing it says kept — until K is pressed again',
+      on: 'KILLED: not asked, not kept · press to let it be recorded again',
+      'asking-on': 'asked the recorder to kill — hazed until it says so', 'asking-off': 'asked the recorder to let it record again — hazed until it says so',
+      refused: 'the recorder never said it honoured this — is Agent-CAPTURE_RECORDER up? Press to ask again',
+    },
+  };
+  /* Classes on one row (a Timelines row or a track) and its two buttons. */
+  function paintControls(rowEl, key) {
+    const f = fkState(key, 'focus'), k = fkState(key, 'kill');
+    const killed = k === 'on';
+    rowEl.classList.toggle('fk-focus', f === 'on' && !killed);
+    rowEl.classList.toggle('fk-killed', killed);
+    const fl = S.flash.get(key);
+    rowEl.querySelectorAll(':scope > .head [data-fk], :scope > .row.dev > .head [data-fk], :scope > .ov-head [data-fk]').forEach((b) => {
+      const st = b.dataset.fk === 'focus' ? f : k;
+      b.classList.toggle('on', st === 'on');
+      b.classList.toggle('haze', st.startsWith('asking'));
+      b.classList.toggle('refused', st === 'refused');
+      b.classList.toggle('lit', b.dataset.fk === 'focus' && !!(fl && fl.lit));
+      b.setAttribute('aria-pressed', String(st === 'on' || st === 'asking-on'));
+      const title = FK_TITLE[b.dataset.fk][st] + (b.dataset.fk === 'focus' && killed ? ' (KILL wins while K is on)' : '');
+      if (b.title !== title) b.title = title;
+    });
+  }
+  function paintAll() {
+    document.querySelectorAll('.ov-row[data-device], .track[data-device]').forEach((el) => paintControls(el, el.dataset.device));
+  }
+
+  /* What the recorder says it honours. While a press waits to be proven, asked again soon. */
+  let controlsTimer = null;
+  async function loadControls() {
+    const body = await getJson(`${API}/controls`);
+    S.controls.focus = new Set(body.focus || []);
+    S.controls.killed = new Set(body.killed || []);
+    S.controls.loaded = true;
+    let waiting = false;
+    for (const which of ['focus', 'kill']) {
+      const set = which === 'focus' ? S.controls.focus : S.controls.killed;
+      for (const [key, a] of [...S.controls.asked[which]]) {
+        if (a.on === set.has(key)) S.controls.asked[which].delete(key);    // proven
+        else if (nowS() - a.at <= FK.ASK_TIMEOUT_S) waiting = true;
+      }
+    }
+    for (const key of [...S.flash.keys()]) if (!focusing(key)) S.flash.delete(key);
+    for (const key of S.controls.focus) if (focusing(key) && !S.flash.has(key)) S.flash.set(key, { cursor: null, pending: 0, lit: false, asking: false });
+    paintAll();
+    status();
+    clearTimeout(controlsTimer);
+    if (waiting) controlsTimer = setTimeout(() => loadControls().catch(() => {}), 500);
+  }
+  const focusing = (key) => S.controls.focus.has(key) && !S.controls.killed.has(key);
+
+  async function press(key, which) {
+    const on = FK.nextOn(fkState(key, which));
+    S.controls.asked[which].set(key, { on, at: nowS() });
+    paintAll();
+    try {
+      await getJson(`${API}/${which}`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ device: key, on, by: 'capture-timeline' }) });
+    } catch (err) {
+      S.controls.asked[which].delete(key);
+      $('status').innerHTML = `<span class="flag">${which === 'focus' ? 'FOCUS' : 'KILL'} not sent — ${esc(err.message)}</span>`;
+      paintAll();
+      return;
+    }
+    clearTimeout(controlsTimer);
+    controlsTimer = setTimeout(() => loadControls().catch(() => {}), 300);
+  }
+
+  /* THE FOCUS LIGHT: each focused unit's newest kept rows, every FLASH_POLL_MS;
+     one flash per answer (FocusKill.answered), never per send. */
+  setInterval(() => {
+    for (const [key, fl] of S.flash) {
+      if (fl.asking) continue;
+      fl.asking = true;
+      const since = fl.cursor != null ? fl.cursor : nowS() - 2;
+      getJson(`${API}/reads?device=${encodeURIComponent(key)}&since=${since}&limit=500`)
+        .then((b) => { const r = FK.answered(b.reads || [], fl.cursor); fl.cursor = r.cursor ?? since; fl.pending = FK.queue(fl.pending, r.flashes); })
+        .catch(() => {})
+        .finally(() => { fl.asking = false; });
+    }
+  }, FLASH_POLL_MS);
+  setInterval(() => {
+    for (const [key, fl] of S.flash) {
+      const lit = !fl.lit && fl.pending > 0;
+      if (lit) fl.pending -= 1;
+      if (lit === fl.lit) continue;
+      fl.lit = lit;
+      document.querySelectorAll('.ov-row[data-device], .track[data-device]').forEach((el) => {
+        if (el.dataset.device !== key) return;
+        el.querySelectorAll('[data-fk="focus"]').forEach((b) => b.classList.toggle('lit', lit));
+      });
+    }
+  }, FLASH_MS);
 
   // ------------------------------------------------------------- naming
   async function save(input) {
@@ -1025,6 +1164,8 @@
     const trackEl = e.target.closest('.track');
     if (!trackEl) return;
     const key = trackEl.dataset.device;
+    const fk = e.target.closest('[data-fk]');
+    if (fk) { press(key, fk.dataset.fk); return; }
     if (e.target.classList.contains('fold')) {
       if (S.folded.has(key)) S.folded.delete(key); else S.folded.add(key);
       keep('folded', [...S.folded]);
