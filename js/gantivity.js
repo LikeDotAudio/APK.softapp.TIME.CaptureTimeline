@@ -1,0 +1,193 @@
+// Part of the APK.audio project — http://APK.audio — made by Anthony Kuzub
+// MIT Licence. Free, for everyone, for ever. Full text in LICENSE at the root.
+/*
+ * GANTIVITY — the arithmetic under the Gantivity chart (owner 2026-11-12:
+ * "since everything is time stamped we're into gantt territory … i guess
+ * gantt and activity … gantivity chart"; "think about pro tools.... but for
+ * recorded data").
+ *
+ * Every reading the recorder kept has a timestamp, so a lane is not a cloud
+ * of dots: it is a row of CLIPS, the way an edit window is. A value held for
+ * twenty readings is one clip twenty readings long, named by that value; the
+ * clip breaks where the value changes. A run of readings that said nothing
+ * (null, empty, "null" — the owner saw "nul nul nul ten times in a row") is a
+ * clip too, but a HAZED one: haze until proven, an answer that never came
+ * must never look like a signal.
+ *
+ * Above the lanes each track has an ACTIVITY lane: when the unit was being
+ * asked or answering. Every exchange the recorder heard (its Write, Read and
+ * Reply leaves) is a tick; ticks closer than ACTIVITY_GAP_S merge into one
+ * busy bar, and the space between bars is the unit idle. A Reply that carries
+ * an error is marked red inside its bar.
+ *
+ * Pure functions only — no DOM, no fetch — so the page draws what these say
+ * and `npm test` (test/gantivity.test.js) proves what they say. Loaded as a
+ * plain script (window.Gantivity) and as a CommonJS module for node.
+ */
+(function (root) {
+  'use strict';
+
+  /* Two numbers are "the same value" when they differ by no more than this
+     fraction of the larger one. A DMM's last digit wobbles; a reading that
+     moved by one part in ten thousand has not changed what it is measuring.
+     Words (VOLT, FRES, ON) compare exactly. */
+  const RUN_TOLERANCE = 1e-4;
+
+  /* A clip never stretches across silence. The next reading closes a clip
+     only when it came within this many times the lane's usual spacing (and at
+     least RUN_GAP_MIN_S); further than that the clip ends on its own last
+     reading and the silence stays empty — nothing was heard there. */
+  const RUN_GAP_FACTOR = 3;
+  const RUN_GAP_MIN_S = 30;
+
+  /* Exchanges closer than this merge into one busy bar on the activity lane. */
+  const ACTIVITY_GAP_S = 5;
+
+  /* What one stored payload says, as capture_peak.value_of reads it on the
+     server: `{"value": "+1.5E-03", "unit": "s"}` (NAB ALL), a reading envelope
+     `{"origin":…, "value": "1"}`, a /Reply `{"raw": …}`, `+1.0E+00`, `"VOLT"`.
+     → { value: number | string | null, unit }. null = it said nothing. */
+  function valueOf(stored) {
+    if (stored == null) return { value: null, unit: '' };
+    let v = stored, unit = '';
+    if (typeof v === 'string') {
+      const s = v.trim();
+      if (/^[{["\d+\-.]/.test(s)) {
+        try { v = JSON.parse(s); } catch (_) { v = s; }
+      } else v = s;
+    }
+    if (v && typeof v === 'object' && !Array.isArray(v)) {
+      if ('value' in v) { unit = v.unit || ''; v = v.value; }
+      else if ('raw' in v) v = v.raw;
+      else return { value: JSON.stringify(v).slice(0, 400), unit };
+    }
+    if (typeof v === 'boolean') return { value: v ? 1 : 0, unit };
+    if (typeof v === 'number') return { value: Number.isFinite(v) ? v : null, unit };
+    if (v == null) return { value: null, unit };
+    if (typeof v !== 'string') return { value: JSON.stringify(v).slice(0, 400), unit };
+    const s = v.trim().replace(/^"(.*)"$/, '$1').trim();
+    if (isNull(s)) return { value: null, unit };
+    if (/^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/.test(s)) return { value: Number(s), unit };
+    return { value: s, unit };
+  }
+
+  /* Said nothing: missing, empty, or the word for nothing. */
+  function isNull(v) {
+    if (v == null) return true;
+    if (typeof v === 'number') return !Number.isFinite(v);
+    const s = String(v).trim().toLowerCase();
+    return s === '' || s === 'null' || s === 'none' || s === 'nil' || s === 'undefined';
+  }
+
+  /* Same value, by the rule above: numbers within RUN_TOLERANCE, words exactly. */
+  function same(a, b, tolerance = RUN_TOLERANCE) {
+    if (typeof a === 'number' && typeof b === 'number') {
+      if (a === b) return true;
+      return Math.abs(a - b) <= tolerance * Math.max(Math.abs(a), Math.abs(b));
+    }
+    return a === b;
+  }
+
+  /* The usual spacing of a lane's readings: the median gap. */
+  function usualSpacing(points) {
+    const gaps = [];
+    for (let i = 1; i < points.length; i++) gaps.push(points[i][0] - points[i - 1][0]);
+    if (!gaps.length) return 0;
+    gaps.sort((a, b) => a - b);
+    return gaps[gaps.length >> 1];
+  }
+
+  /* RUNS — readings [[ts, value], …] (oldest first) into clips:
+       { from, to, last, value, count, haze }
+     from   the first reading of the run
+     last   the last reading of the run
+     to     where the clip ends: the next, differing reading when it came
+            within the gap, else `last` (a lone reading is a clip of no width;
+            the page gives it a sliver so it is still seen)
+     value  what the run held (a number keeps its first reading's value)
+     haze   true for a run of readings that said nothing (value null)
+     count  how many readings it holds
+     A run breaks where the value changes, where a null meets a value, and
+     across silence longer than the gap. */
+  function runs(points, opts = {}) {
+    const tolerance = opts.tolerance ?? RUN_TOLERANCE;
+    const pts = points.filter((p) => p && Number.isFinite(p[0])).slice().sort((a, b) => a[0] - b[0]);
+    const gap = opts.gap ?? Math.max(RUN_GAP_MIN_S, usualSpacing(pts) * RUN_GAP_FACTOR);
+    const out = [];
+    let run = null;
+    for (const [ts, raw] of pts) {
+      const value = isNull(raw) ? null : raw;
+      const haze = value == null;
+      const continues = run && ts - run.last <= gap
+        && run.haze === haze && (haze || same(run.value, value, tolerance));
+      if (continues) { run.last = ts; run.to = ts; run.count += 1; continue; }
+      if (run && ts - run.last <= gap) run.to = ts;      // the clip runs up to the reading that changed it
+      run = { from: ts, to: ts, last: ts, value, count: 1, haze };
+      out.push(run);
+    }
+    return out;
+  }
+
+  /* The run holding t (from ≤ t ≤ to), or null — between clips nothing was heard. */
+  function runAt(list, t) {
+    let lo = 0, hi = list.length - 1, at = -1;
+    while (lo <= hi) { const mid = (lo + hi) >> 1; if (list[mid].from <= t) { at = mid; lo = mid + 1; } else hi = mid - 1; }
+    return at >= 0 && t <= list[at].to ? list[at] : null;
+  }
+
+  /* One wire row of the recorder (leaf Write / Read / Reply) as an exchange
+     event { ts, kind: 'ask' | 'answer' | 'error', what }, or null for a row
+     that is no exchange — a Write of nothing is the asker clearing its
+     retained topic, not a question. */
+  function exchangeOf(row) {
+    if (!row || !Number.isFinite(row.ts)) return null;
+    const leaf = row.leaf;
+    if (leaf !== 'Write' && leaf !== 'Read' && leaf !== 'Reply') return null;
+    if (isNull(row.value)) return null;
+    let doc = null;
+    if (typeof row.value === 'string' && row.value.trim().startsWith('{')) {
+      try { doc = JSON.parse(row.value); } catch (_) { doc = null; }
+    }
+    const what = String((doc && doc.command) || (doc ? '' : row.value)).slice(0, 80);
+    if (leaf === 'Write') return { ts: row.ts, kind: 'ask', what };
+    if (doc && doc.error) return { ts: row.ts, kind: 'error', what: `${what}${what ? ' — ' : ''}${String(doc.error).slice(0, 120)}` };
+    return { ts: row.ts, kind: 'answer', what };
+  }
+
+  /* ACTIVITY — exchange events into busy bars:
+       { from, to, asks, answers, errors: [{ts, what}], count }
+     Events closer than `gap` seconds are one bar; count is the exchanges in
+     it (its asks, or its answers when nothing was heard asking). */
+  function activity(events, gap = ACTIVITY_GAP_S) {
+    const ev = events.filter(Boolean).slice().sort((a, b) => a.ts - b.ts);
+    const out = [];
+    let bar = null;
+    for (const e of ev) {
+      if (!bar || e.ts - bar.to > gap) {
+        bar = { from: e.ts, to: e.ts, asks: 0, answers: 0, errors: [], count: 0 };
+        out.push(bar);
+      }
+      bar.to = e.ts;
+      if (e.kind === 'ask') bar.asks += 1;
+      else bar.answers += 1;
+      if (e.kind === 'error') bar.errors.push({ ts: e.ts, what: e.what });
+    }
+    for (const b of out) b.count = b.asks || b.answers;
+    return out;
+  }
+
+  /* A duration a person reads: 4 s, 3 m 12 s, 2 h 05 m. */
+  function duration(s) {
+    s = Math.max(0, Math.round(s));
+    if (s < 60) return `${s} s`;
+    if (s < 3600) return `${Math.floor(s / 60)} m ${String(s % 60).padStart(2, '0')} s`;
+    return `${Math.floor(s / 3600)} h ${String(Math.floor((s % 3600) / 60)).padStart(2, '0')} m`;
+  }
+
+  const G = {
+    RUN_TOLERANCE, RUN_GAP_FACTOR, RUN_GAP_MIN_S, ACTIVITY_GAP_S,
+    valueOf, isNull, same, usualSpacing, runs, runAt, exchangeOf, activity, duration,
+  };
+  if (typeof module !== 'undefined' && module.exports) module.exports = G;
+  else root.Gantivity = G;
+})(typeof window !== 'undefined' ? window : this);

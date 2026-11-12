@@ -77,6 +77,13 @@ button.on { background: var(--accent); color: #111; border-color: var(--accent);
 .value .unit { color: var(--dim); font-size: 11px; }
 .value.scrub { color: #9cd3ff; }
 .value.stale { color: var(--dim); }
+/* GANTIVITY — the activity lane (the edit window's marker lane) and a playhead in haze */
+.track > .row.act > .head { border-left: 4px solid color-mix(in srgb, var(--tone) 70%, transparent); padding: 0 8px 0 16px; background: var(--panel); }
+.track > .row.act > canvas { height: 16px; background: #131313; border-top: 1px solid #1f1f1f; }
+.act .line1 { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px; align-items: baseline; }
+.act .act-name { color: var(--dim); font-size: 10px; text-transform: uppercase; letter-spacing: .06em; cursor: help; }
+.act .value { font-size: 10px; }
+.value.haze { color: #777; font-style: italic; opacity: .8; }
 
 /* the name a person gives: device name, value alias — edited where it is shown */
 .name { background: transparent; color: var(--ink); border: 1px solid transparent; border-radius: 3px;

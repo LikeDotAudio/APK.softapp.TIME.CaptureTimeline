@@ -1,0 +1,8 @@
+{
+  "name": "capture-timeline",
+  "private": true,
+  "description": "No build, no dependencies. npm test = node unit tests of the Gantivity arithmetic (js/gantivity.js).",
+  "scripts": {
+    "test": "node --test test/*.test.js"
+  }
+}

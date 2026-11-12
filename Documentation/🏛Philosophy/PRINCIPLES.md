@@ -6,3 +6,4 @@
 - **The history is the record.** Each naming is a new timestamped setup (`capture_setups.Store.save`); a later name never rewrites an earlier one, and a save keeps every field it did not send.
 - **Kept up.** Values now every 3 s, series every 30 s, the drawing scrolls with the clock while LIVE; a value with no live answer is shown dim, never as if it were current.
 - **The server's rules, not a copy of a list.** What is a reading and what is a setting is `routes_capture_setups.describe`'s rule (`roleOf`); no device or leaf names are written into the page.
+- **Haze until proven.** In the Gantivity chart a run of readings that said nothing is a hatched, dashed "no answer ×N" clip, never a value; time the fetched reads do not reach is hatched on the activity lane; a clip never stretches across silence (`js/gantivity.js`).

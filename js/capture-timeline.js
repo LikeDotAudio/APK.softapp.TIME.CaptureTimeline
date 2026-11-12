@@ -26,6 +26,22 @@
  * every lane head shows its value then, the track scrolls into view; Esc or
  * ● LIVE lets go. Click a name: its track. ?device=&ts= opens parked.
  *
+ * GANTIVITY (owner 2026-11-12: "since everything is time stamped we're into
+ * gantt territory … gantt and activity … gantivity chart"; "think about pro
+ * tools.... but for recorded data"). With ▤ GANTIVITY on (the default,
+ * remembered) the lanes read like an edit window: every run of readings that
+ * held one value is one CLIP named by that value, broken where it changed; a
+ * run of readings that said nothing is a HAZED clip, "no answer ×N" — haze
+ * until proven, never drawn like a signal; and each track opens with an
+ * ACTIVITY lane, the marker lane of the edit window: every exchange the
+ * recorder heard (Write / Read / Reply) a tick, ticks closer than
+ * Gantivity.ACTIVITY_GAP_S one busy bar, a Reply that came back with an error
+ * red. The arithmetic is js/gantivity.js (pure, `npm test`); the clips are
+ * built from the raw reads (/api/os/captures/reads, READS_LIMIT newest per
+ * device) — where the window reaches further back than those, the lane falls
+ * back to the summary drawing and the activity lane is hazed: not heard here.
+ * Hover a clip: its value, start, end, how long, how many readings.
+ *
  * Mouse: drag on the ruler zooms into a stretch, double-click it for the whole
  * window; Ctrl/⌘ + wheel zooms around the cursor; Shift + wheel pans.
  */
@@ -40,6 +56,13 @@
   const TONES = ['#f4902c', '#4cc38a', '#5aa9e6', '#c678dd', '#e5c07b', '#e06c75', '#56b6c2', '#d19a66', '#98c379', '#61afef'];
   const STEPS = [1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200, 10800, 21600, 43200, 86400, 172800];
   const NO_PREFIX = /^(°|%|dB|ppm|bool)/i;
+  const G = window.Gantivity;            // js/gantivity.js — runs, haze, activity
+  /* The newest raw reads fetched per device for the Gantivity clips (the
+     route caps a list at 20000). A busy DMM writes ~4000 rows an hour, Write /
+     Read / Reply included, so this covers about two hours of the busiest unit;
+     past that the lane says so and draws the summary instead. */
+  const READS_LIMIT = 8000;
+  const WIRE = new Set(['Write', 'Read', 'Reply']);
 
   const view = { span: 3600, from: 0, to: 0, follow: true };
   const S = {
@@ -51,6 +74,7 @@
     folded: new Set(remember('folded', [])),
     settings: 'changed',
     logTime: remember('logTime', true),
+    gantivity: remember('gantivity', true),
     match: '',
     signature: '',
     scrub: null,
@@ -126,7 +150,9 @@
   function device(key) {
     let d = S.devices.get(key);
     if (!d) {
-      d = { key, ticks: [], attention: [], lanes: new Map(), last: 0 };
+      // reads: the raw rows behind the Gantivity clips, { since, cover, rows }
+      //   (cover = the oldest moment they speak for); runs: leaf -> clips; busy: activity bars
+      d = { key, ticks: [], attention: [], lanes: new Map(), last: 0, reads: null, runs: new Map(), events: [], busy: [] };
       S.devices.set(key, d);
     }
     return d;
@@ -214,6 +240,67 @@
     }
   }
 
+  /* THE RAW READS behind the Gantivity clips (/api/os/captures/reads — the
+     same rows Touch Points shows as "▶ in flight / ← last answers"). The
+     first ask takes the newest READS_LIMIT rows since the fetched window's
+     start; after that only what is newer than the last row is asked for, so a
+     LIVE view keeps its clips growing for a few rows a tick. `cover` is the
+     oldest moment the rows speak for: the window start, or — when the limit
+     cut them — the first row kept. Before it nothing is claimed. */
+  async function loadReads(full) {
+    if (!S.gantivity) return;
+    const since = S.fetched ? S.fetched.from : view.from;
+    const ask = (key, from) => getJson(`${API}/reads?device=${encodeURIComponent(key)}&since=${from}&limit=${READS_LIMIT}`)
+      .then((b) => b.reads || []).catch(() => null);
+    await Promise.all([...S.devices.values()].map(async (d) => {
+      const r = d.reads;
+      const fresh = full || !r || since < r.since;
+      const from = fresh ? since : (r.rows.length ? r.rows[r.rows.length - 1].ts : r.since);
+      const rows = await ask(d.key, from);
+      if (!rows) return;
+      if (fresh || rows.length >= READS_LIMIT) {   // a new window, or more arrived than one ask holds: start over from these
+        d.reads = { since, cover: rows.length >= READS_LIMIT && rows.length ? rows[0].ts : since, rows };
+      } else {
+        const last = r.rows.length ? r.rows[r.rows.length - 1].ts : -Infinity;
+        r.rows.push(...rows.filter((x) => x.ts > last));
+        const keepFrom = Math.min(since, view.from);
+        if (r.rows.length && r.rows[0].ts < keepFrom) r.rows = r.rows.filter((x) => x.ts >= keepFrom);
+        r.since = Math.max(r.since, keepFrom);
+        r.cover = Math.max(r.cover, keepFrom);
+      }
+      derive(d);
+    }));
+  }
+
+  /* The rows into what the Gantivity chart draws: per leaf its readings
+     [[ts, value]] → clips (Gantivity.runs), and the wire rows → exchanges →
+     busy bars (Gantivity.activity). A NAB ALL row holds a whole snapshot:
+     each setting in it is a reading of its own Nab/… lane. */
+  function derive(d) {
+    const points = new Map();
+    const add = (leaf, ts, stored) => {
+      let p = points.get(leaf);
+      if (!p) points.set(leaf, (p = []));
+      p.push([ts, G.valueOf(stored).value]);
+    };
+    const events = [];
+    for (const row of d.reads.rows) {
+      if (WIRE.has(row.leaf)) { const e = G.exchangeOf(row); if (e) events.push(e); continue; }
+      if (row.leaf === 'Nab' && row.value) {
+        let snap = null;
+        try { snap = JSON.parse(row.value); } catch (_) { snap = null; }
+        if (snap && snap.leaves && typeof snap.leaves === 'object') {
+          for (const [leaf, text] of Object.entries(snap.leaves)) add(leaf, row.ts, text);
+          continue;
+        }
+      }
+      add(row.leaf, row.ts, row.value);
+    }
+    d.runs = new Map([...points].map(([leaf, p]) => [leaf, G.runs(p)]));
+    d.events = events;
+    d.busy = G.activity(events);
+  }
+
   // ------------------------------------------------------------- what shows
   function visible() {
     const m = S.match.trim().toLowerCase();
@@ -239,7 +326,7 @@
 
   function build() {
     const shown = visible();
-    const signature = shown.map(({ d, lanes }) => `${d.key}${S.folded.has(d.key) ? '-' : '+'}:${lanes.map((l) => l.leaf).join(',')}`).join('|');
+    const signature = (S.gantivity ? 'G|' : '') + shown.map(({ d, lanes }) => `${d.key}${S.folded.has(d.key) ? '-' : '+'}:${lanes.map((l) => l.leaf).join(',')}`).join('|');
     if (signature === S.signature) return;
     if (tracksEl.contains(document.activeElement) && document.activeElement.tagName === 'INPUT') return;   // never under a hand
     S.signature = signature;
@@ -259,6 +346,9 @@
           </div>
           <div class="key">${esc(d.key)} · ${lanes.length} lanes</div><span class="said"></span>
         </div><canvas data-kind="ticks"></canvas></div>
+        ${S.gantivity ? `<div class="row act"><div class="head">
+            <div class="line1"><span class="act-name" title="When the unit was being asked or answering: every exchange the recorder heard (Write / Read / Reply) a tick, exchanges closer than ${G.ACTIVITY_GAP_S} s one busy bar, an error red; the gaps are the unit idle">Activity</span><span class="value"></span></div>
+          </div><canvas data-kind="activity"></canvas></div>` : ''}
         ${lanes.map((l) => {
           const aliased = !!aliasesOf(d)[l.leaf];
           return `<div class="row lane ${l.role}" data-leaf="${esc(l.leaf)}"><div class="head">
@@ -333,8 +423,28 @@
     return d && rowEl.dataset.leaf ? [d, d.lanes.get(rowEl.dataset.leaf)] : [d, null];
   }
 
-  // value of a lane at a time: the bucket holding it, or the last word said before it
-  function valueAt(lane, t) {
+  /* The Gantivity clips of a lane, when the raw reads speak for time t (or
+     for any of the view, t omitted); null = draw and read the summary. */
+  function runsOf(d, lane, t) {
+    if (!S.gantivity || !d || !d.reads) return null;
+    const runs = d.runs.get(lane.leaf);
+    if (!runs || !runs.length) return null;
+    return t == null || t >= d.reads.cover ? runs : null;
+  }
+  // a clip at t, with a few pixels' slop so a one-reading sliver can be hovered
+  function clipNear(list, t) {
+    const w = Math.max(1, laneWidth());
+    const eps = Math.max(0, t - timeAtFrac(X(t, w) / w - 3 / w));   // three pixels' worth at t, either axis
+    return G.runAt(list, t) || list.find((r) => r.from - eps <= t && t <= r.to + eps) || null;
+  }
+
+  // value of a lane at a time: its Gantivity clip, the bucket holding it, or the last word said before it
+  function valueAt(lane, t, d) {
+    const runs = runsOf(d, lane, t);
+    if (runs) {
+      const r = G.runAt(runs, t);
+      return r ? (r.haze ? { haze: r.count } : r.value) : null;   // between clips nothing was heard
+    }
     if (lane.kind === 'numeric') {
       const live = lane.live.filter((p) => p[0] <= t).pop();
       const s = lane.series;
@@ -355,12 +465,18 @@
       if (!lane || !el) return;
       let value, cls = '';
       const at = S.scrub != null ? S.scrub : S.park ? S.park.ts : null;
-      if (at != null) { value = valueAt(lane, at); cls = 'scrub'; }
+      if (at != null) { value = valueAt(lane, at, d); cls = 'scrub'; }
       else {
         const live = S.live[d.key];
         const r = live && live.rows[lane.leaf];
         value = r ? r.value : lane.now;
         if (!r) cls = 'stale';
+      }
+      if (value && typeof value === 'object' && value.haze) {   // the playhead is in a hazed clip: it said nothing then
+        el.className = `value ${cls} haze`;
+        el.textContent = 'no answer';
+        el.title = `no answer ×${value.haze} — nothing was said here`;
+        return;
       }
       const n = lane.kind === 'numeric' ? num(value) : null;
       const text = n != null ? fmt(n, lane.unit) : (value == null || value === '' ? '—' : String(value));
@@ -368,6 +484,25 @@
       el.className = `value ${cls}`;
       el.innerHTML = `${esc(text.length > 24 ? text.slice(0, 23) + '…' : text)}${unit ? `<span class="unit">${esc(unit)}</span>` : ''}`;
       el.title = String(value ?? '');
+    });
+    // the activity lane's head: busy or idle at the playhead, or now
+    tracksEl.querySelectorAll('.row.act').forEach((rowEl) => {
+      const d = S.devices.get(rowEl.closest('.track').dataset.device);
+      const el = rowEl.querySelector('.value');
+      if (!d || !el) return;
+      const at = S.scrub != null ? S.scrub : S.park ? S.park.ts : null;
+      if (!d.reads) { el.className = 'value stale'; el.textContent = '…'; return; }
+      if (at != null) {
+        if (at < d.reads.cover) { el.className = 'value scrub haze'; el.textContent = 'not fetched'; return; }
+        const b = clipNear(d.busy, at);
+        el.className = 'value scrub';
+        el.textContent = b ? `busy ×${b.count}${b.errors.length ? ` · ${b.errors.length}✗` : ''}` : 'idle';
+        return;
+      }
+      const last = d.busy[d.busy.length - 1];
+      const quiet = last ? now() - last.to : null;
+      el.className = `value${last && quiet <= G.ACTIVITY_GAP_S * 2 ? '' : ' stale'}`;
+      el.textContent = !last ? 'nothing heard' : quiet <= G.ACTIVITY_GAP_S * 2 ? 'busy' : `idle ${G.duration(quiet)}`;
     });
   }
 
@@ -433,9 +568,12 @@
     }
   }
 
-  function drawNumeric(canvas, lane, tone) {
+  function drawNumeric(canvas, lane, tone, d) {
     const [g, w, h] = sized(canvas);
     grid(g, w, h);
+    // GANTIVITY: the clips first, the curve over them — a held value is a clip, its wobble still a line
+    const runs = runsOf(d, lane);
+    if (runs) drawClips(g, w, h, runs, lane, tone, Math.max(0, X(Math.max(view.from, d.reads.cover), w)));
     const inView = lane.series.filter((b) => b[0] + lane.bucket >= view.from && b[0] <= view.to);
     const live = lane.live.filter((p) => p[0] >= view.from && p[0] <= view.to);
     let lo = Infinity, hi = -Infinity;
@@ -487,16 +625,21 @@
     }
   }
 
-  function drawText(canvas, lane) {
+  function drawText(canvas, lane, d) {
     const [g, w, h] = sized(canvas);
     grid(g, w, h);
+    // GANTIVITY: where the raw reads speak, their clips; only older than them, the summary's changes
+    const runs = runsOf(d, lane);
+    const right = runs ? Math.max(0, X(Math.max(view.from, d.reads.cover), w)) : w;
+    if (runs) drawClips(g, w, h, runs, lane, null, right);
     const c = lane.changes;
     g.font = '10px ui-monospace, monospace'; g.textBaseline = 'middle';
     for (let i = 0; i < c.length; i++) {
       const t0 = c[i][0];
       const t1 = i + 1 < c.length ? c[i + 1][0] : Math.max(lane.lastTs, view.follow ? now() : 0);
       if (t1 < view.from || t0 > view.to) continue;
-      const x0 = Math.max(0, X(t0, w)), x1 = Math.min(w, X(t1, w));
+      const x0 = Math.max(0, X(t0, w)), x1 = Math.min(right, X(t1, w));
+      if (x1 <= x0) continue;
       const hu = hue(c[i][1]);
       g.fillStyle = `hsla(${hu},45%,45%,.55)`;
       g.fillRect(x0, 2, Math.max(1, x1 - x0 - 1), h - 4);
@@ -523,10 +666,156 @@
         const lane = d.lanes.get(rowEl.dataset.leaf);
         const canvas = rowEl.querySelector('canvas');
         if (!lane || !canvas) return;
-        if (lane.kind === 'numeric') drawNumeric(canvas, lane, tone); else drawText(canvas, lane);
+        if (lane.kind === 'numeric') drawNumeric(canvas, lane, tone, d); else drawText(canvas, lane, d);
       });
     });
+    tracksEl.querySelectorAll('.row.act > canvas').forEach((canvas) => {
+      const trackEl = canvas.closest('.track');
+      const d = S.devices.get(trackEl.dataset.device);
+      if (d) drawActivity(canvas, d, getComputedStyle(trackEl).getPropertyValue('--tone').trim() || '#f4902c');
+    });
     writeValues();
+  }
+
+  // ------------------------------------------------------------- the Gantivity chart
+  /* HAZE: a diagonal hatch, faint. What it covers was not heard — a run of
+     answers that said nothing, or time the fetched reads do not reach. It must
+     read as absence at a glance, never as a quiet value. */
+  let hatchTile = null;
+  function hatch(g) {
+    if (!hatchTile) {
+      hatchTile = document.createElement('canvas');
+      hatchTile.width = hatchTile.height = 6;
+      const t = hatchTile.getContext('2d');
+      t.strokeStyle = 'rgba(255,255,255,.13)'; t.lineWidth = 1;
+      t.beginPath(); t.moveTo(0, 6); t.lineTo(6, 0); t.moveTo(-1, 1); t.lineTo(1, -1); t.moveTo(5, 7); t.lineTo(7, 5); t.stroke();
+    }
+    return g.createPattern(hatchTile, 'repeat');
+  }
+  function clipPath(g, x, y, w, h, r) {
+    g.beginPath();
+    if (g.roundRect) g.roundRect(x, y, w, h, Math.min(r, w / 2, h / 2)); else g.rect(x, y, w, h);
+  }
+  const clipLabel = (r, lane) => (r.haze ? `no answer ×${r.count}`
+    : typeof r.value === 'number' ? `${fmt(r.value, lane.unit)}${Math.abs(r.value) < OVERLOAD ? lane.unit || '' : ''}`
+    : r.value === '' ? '(empty)' : String(r.value));
+  const stamp = (t) => new Date(t * 1000).toLocaleTimeString();
+
+  /* The CLIPS of one lane, the way an edit window draws them: a rounded
+     block from the run's first reading to the reading that changed it, a
+     name bar on top carrying the value, a bright in-edge. A word takes its own
+     hue (the same word is the same colour on every lane); a number takes the
+     track's tone. A hazed clip is hatched, dashed, dim and named "no answer". */
+  function drawClips(g, w, h, runs, lane, tone, left) {
+    const end = view.follow ? now() : view.to;
+    g.save();
+    g.beginPath(); g.rect(left, 0, w - left, h); g.clip();
+    g.clearRect(left, 0, w - left, h);
+    grid(g, w, h);
+    g.font = '10px ui-monospace, monospace'; g.textBaseline = 'middle';
+    const nameH = h > 30 ? 12 : h - 4;
+    for (const r of runs) {
+      const t1 = Math.min(r.to, end);
+      if (t1 < view.from || r.from > view.to) continue;
+      const x0 = Math.max(left, X(r.from, w)), x1 = Math.min(w, X(t1, w));
+      const cw = Math.max(2, x1 - x0 - 1);
+      clipPath(g, x0, 2, cw, h - 4, 3);
+      if (r.haze) {
+        g.fillStyle = 'rgba(255,255,255,.025)'; g.fill();
+        g.fillStyle = hatch(g); g.fill();
+        g.setLineDash([3, 3]); g.strokeStyle = 'rgba(255,255,255,.22)'; g.lineWidth = 1; g.stroke(); g.setLineDash([]);
+      } else {
+        const hu = typeof r.value === 'number' && tone ? null : hue(r.value);   // no tone: a settings lane, every value its hue
+        const ol = typeof r.value === 'number' && Math.abs(r.value) >= OVERLOAD;
+        g.fillStyle = ol ? 'rgba(229,72,77,.25)' : hu == null ? `${tone}2e` : `hsla(${hu},45%,45%,.42)`; g.fill();
+        g.strokeStyle = ol ? '#e5484d' : hu == null ? `${tone}a0` : `hsla(${hu},55%,60%,.8)`; g.lineWidth = 1; g.stroke();
+        g.fillStyle = ol ? '#e5484d' : hu == null ? tone : `hsl(${hu},60%,70%)`;
+        g.fillRect(x0, 2, 1.5, h - 4);                            // the in-edge
+        if (h > 30) { g.fillStyle = hu == null ? `${tone}38` : `hsla(${hu},45%,40%,.55)`; g.fillRect(x0 + 1, 3, cw - 2, nameH); }
+      }
+      if (cw > 26) {
+        g.save(); g.beginPath(); g.rect(x0 + 2, 0, cw - 5, h); g.clip();
+        g.fillStyle = r.haze ? '#7a7a7a' : '#eee';
+        g.font = r.haze ? 'italic 10px ui-monospace, monospace' : '10px ui-monospace, monospace';
+        g.fillText(clipLabel(r, lane), x0 + 5, h > 30 ? 3 + nameH / 2 : h / 2);
+        g.restore();
+      }
+    }
+    g.restore();
+    coverEdge(g, h, left);
+  }
+  // where the fetched reads begin: a dashed line, the summary drawing to its left
+  function coverEdge(g, h, x) {
+    if (x <= 1) return;
+    g.save();
+    g.setLineDash([2, 3]); g.strokeStyle = 'rgba(156,211,255,.45)'; g.lineWidth = 1;
+    g.beginPath(); g.moveTo(Math.round(x) + 0.5, 0); g.lineTo(Math.round(x) + 0.5, h); g.stroke();
+    g.restore();
+  }
+
+  /* The ACTIVITY lane — the edit window's marker lane: busy bars (exchanges
+     closer than ACTIVITY_GAP_S), and in them a tick per exchange — an ask in
+     the track's tone, an answer pale, an error red and full height. Before
+     the fetched reads begin it is hazed: nothing is claimed there. */
+  function drawActivity(canvas, d, tone) {
+    const [g, w, h] = sized(canvas);
+    grid(g, w, h);
+    if (!d.reads) return;
+    const left = Math.max(0, X(Math.max(view.from, d.reads.cover), w));
+    if (left > 1) { g.fillStyle = hatch(g); g.fillRect(0, 0, left, h); coverEdge(g, h, left); }
+    for (const b of d.busy) {
+      if (b.to < view.from || b.from > view.to) continue;
+      const x0 = Math.max(left, X(b.from, w)), x1 = Math.min(w, X(b.to, w));
+      const bw = Math.max(2, x1 - x0);
+      clipPath(g, x0, 1, bw, h - 2, 2);
+      g.fillStyle = b.errors.length ? 'rgba(229,72,77,.16)' : `${tone}30`; g.fill();
+      g.strokeStyle = b.errors.length ? 'rgba(229,72,77,.6)' : `${tone}90`; g.lineWidth = 1; g.stroke();
+      if (bw > 70 && h >= 14) {
+        g.save(); g.beginPath(); g.rect(x0 + 2, 0, bw - 4, h); g.clip();
+        g.fillStyle = '#bbb'; g.font = '9px ui-monospace, monospace'; g.textBaseline = 'middle';
+        g.fillText(`busy ×${b.count}`, x0 + 4, h / 2);
+        g.restore();
+      }
+    }
+    for (const e of d.events) {
+      if (e.ts < view.from || e.ts > view.to) continue;
+      const x = X(e.ts, w);
+      if (x < left) continue;
+      if (e.kind === 'error') { g.fillStyle = '#e5484d'; g.fillRect(x - 0.75, 0, 1.5, h); }
+      else if (e.kind === 'ask') { g.fillStyle = tone; g.fillRect(x - 0.5, h * 0.2, 1, h * 0.6); }
+      else { g.fillStyle = 'rgba(220,220,220,.45)'; g.fillRect(x - 0.5, h * 0.35, 1, h * 0.3); }
+    }
+  }
+
+  /* Hover: the clip or busy bar under the pointer says what it was — value,
+     start, end, how long, how many readings (the canvas's own title). */
+  function describeAt(rowEl, t) {
+    const canvas = rowEl.querySelector('canvas');
+    if (!canvas) return;
+    const trackEl = rowEl.closest('.track');
+    const d = trackEl && S.devices.get(trackEl.dataset.device);
+    let text = '';
+    if (d && rowEl.classList.contains('act') && d.reads) {
+      if (t < d.reads.cover) text = 'not fetched — the raw reads begin later; zoom in or pick a shorter window';
+      else {
+        const b = clipNear(d.busy, t);
+        text = b ? [`busy ${stamp(b.from)} – ${stamp(b.to)} (${G.duration(b.to - b.from)})`,
+          `${b.count} exchanges · ${b.asks} asked · ${b.answers} answered`,
+          ...(b.errors.length ? [`${b.errors.length} error${b.errors.length > 1 ? 's' : ''}:`, ...b.errors.slice(0, 5).map((e) => `  ${stamp(e.ts)} ${e.what}`)] : [])].join('\n')
+          : 'idle — nothing asked or answered';
+      }
+    } else if (d && rowEl.dataset.leaf) {
+      const lane = d.lanes.get(rowEl.dataset.leaf);
+      const runs = lane && runsOf(d, lane, t);
+      const r = runs && clipNear(runs, t);
+      if (r) {
+        text = [r.haze ? `no answer ×${r.count}` : clipLabel(r, lane),
+          `${stamp(r.from)} – ${stamp(r.to)} (${G.duration(r.to - r.from)})`,
+          `${r.count} reading${r.count > 1 ? 's' : ''}`,
+          ...(r.haze ? ['haze until proven: the unit said nothing here'] : [])].join('\n');
+      } else if (runs) text = 'nothing heard here';
+    }
+    if (canvas.title !== text) canvas.title = text;
   }
 
   // ------------------------------------------------------------- the ruler
@@ -654,7 +943,8 @@
       if (view.follow) { view.to = now(); view.from = view.to - view.span; }
       await loadIndex();
       if (series || !S.fetched) await loadSeries();
-      await loadLive().catch(() => {});
+      // the reads ask again from scratch by themselves when the window reaches further back than they do
+      await Promise.all([loadLive().catch(() => {}), loadReads(false).catch(() => {})]);
       build();
       buildOverview();
       draw();
@@ -680,7 +970,10 @@
     if (view.follow) { view.to = now(); view.from = view.to - view.span; draw(); }
   }, 1000);
   setInterval(async () => {
-    try { await loadLive(); if (!view.follow) writeValues(); } catch (_) { /* next time */ }
+    try {
+      await Promise.all([loadLive(), view.follow ? loadReads(false) : null]);   // LIVE: the clips grow with the newest reads
+      if (view.follow) draw(); else writeValues();
+    } catch (_) { /* next time */ }
   }, LIVE_EVERY_MS);
   setInterval(() => refresh(view.follow), SERIES_EVERY_MS);
 
@@ -756,7 +1049,12 @@
     writeValues();
   }
   function hideCursor() { cursor.hidden = true; S.scrub = null; writeValues(); }
-  tracksEl.addEventListener('mousemove', (e) => { if (!e.target.closest('.head')) showCursor(e.clientX); else if (S.scrub != null) hideCursor(); });
+  tracksEl.addEventListener('mousemove', (e) => {
+    if (e.target.closest('.head')) { if (S.scrub != null) hideCursor(); return; }
+    showCursor(e.clientX);
+    const rowEl = e.target.closest('.row');
+    if (rowEl && S.scrub != null && S.gantivity) describeAt(rowEl, S.scrub);
+  });
   tracksEl.addEventListener('mouseleave', hideCursor);
 
   tracksEl.addEventListener('wheel', (e) => {
@@ -830,6 +1128,16 @@
     $('time-lin').classList.toggle('on', !log);
     draw();
   }
+  // ▤ GANTIVITY on / off: clips + haze + the activity lane, or the summary drawing alone
+  function setGantivity(on) {
+    S.gantivity = on;
+    keep('gantivity', on);
+    $('gantivity').classList.toggle('on', on);
+    S.signature = '';
+    build(); draw();
+    if (on) loadReads(true).then(draw).catch(() => {});
+  }
+  $('gantivity').addEventListener('click', () => setGantivity(!S.gantivity));
   $('time-log').addEventListener('click', () => setTimeAxis(true));
   $('time-lin').addEventListener('click', () => setTimeAxis(false));
   $('settings').addEventListener('change', (e) => { S.settings = e.target.value; keep('settings', S.settings); build(); draw(); status(); });
@@ -849,6 +1157,8 @@
   if (params.has('log')) S.logTime = params.get('log') !== '0';
   $('time-log').classList.toggle('on', S.logTime);
   $('time-lin').classList.toggle('on', !S.logTime);
+  if (params.has('gantivity')) S.gantivity = params.get('gantivity') !== '0';
+  $('gantivity').classList.toggle('on', S.gantivity);
   const span = Number(params.get('span')) || 3600;
   view.span = span; view.to = now(); view.from = view.to - span;
   document.querySelectorAll('[data-span]').forEach((b) => b.classList.toggle('on', Number(b.dataset.span) === span));

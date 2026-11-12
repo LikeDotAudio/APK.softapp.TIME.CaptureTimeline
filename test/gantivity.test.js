@@ -1,0 +1,123 @@
+// Part of the APK.audio project — http://APK.audio — made by Anthony Kuzub
+// MIT Licence. Free, for everyone, for ever. Full text in LICENSE at the root.
+/* The Gantivity arithmetic, proven: runs become clips, nulls become haze,
+   exchanges become busy bars. `npm test` (node --test, no dependencies). */
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const G = require('../js/gantivity.js');
+
+test('the same word held is one clip, broken where it changes', () => {
+  const r = G.runs([[0, 'VOLT'], [10, 'VOLT'], [20, 'VOLT'], [30, 'FRES'], [40, 'FRES']]);
+  assert.equal(r.length, 2);
+  assert.deepEqual([r[0].value, r[0].from, r[0].last, r[0].to, r[0].count], ['VOLT', 0, 20, 30, 3]);
+  assert.deepEqual([r[1].value, r[1].from, r[1].to, r[1].count], ['FRES', 30, 40, 2]);
+});
+
+test('words compare exactly', () => {
+  assert.equal(G.runs([[0, 'VOLT'], [1, 'VOLT:AC']]).length, 2);
+});
+
+test('numbers within the tolerance are one clip; a real change breaks it', () => {
+  const a = 1.000000;
+  const r = G.runs([[0, a], [1, a * (1 + G.RUN_TOLERANCE / 2)], [2, a * (1 - G.RUN_TOLERANCE / 2)], [3, 1.01]]);
+  assert.equal(r.length, 2);
+  assert.equal(r[0].count, 3);
+  assert.equal(r[0].value, a);          // the clip keeps its first reading's value: no creep
+  assert.equal(r[1].value, 1.01);
+});
+
+test('zero is zero, either sign', () => {
+  assert.equal(G.runs([[0, 0], [1, -0], [2, 0]]).length, 1);
+});
+
+test('nulls are one hazed run, never a value', () => {
+  const pts = [[0, 5], ...Array.from({ length: 10 }, (_, i) => [1 + i, null]), [11, 5]];
+  const r = G.runs(pts);
+  assert.equal(r.length, 3);
+  assert.equal(r[1].haze, true);
+  assert.equal(r[1].count, 10);
+  assert.equal(r[1].value, null);
+  assert.equal(r[0].haze, false);
+  assert.equal(r[2].haze, false);
+});
+
+test('empty, "null" and "None" all say nothing', () => {
+  const r = G.runs([[0, ''], [1, 'null'], [2, 'None'], [3, undefined]]);
+  assert.equal(r.length, 1);
+  assert.equal(r[0].haze, true);
+  assert.equal(r[0].count, 4);
+});
+
+test('a clip never stretches across silence', () => {
+  const r = G.runs([[0, 'ON'], [10, 'ON'], [1000, 'ON']], { gap: 60 });
+  assert.equal(r.length, 2);
+  assert.deepEqual([r[0].from, r[0].to], [0, 10]);
+  const s = G.runs([[0, 'ON'], [1000, 'OFF']], { gap: 60 });
+  assert.equal(s[0].to, 0);              // ends on its own reading, not at the far one
+});
+
+test('the gap follows the lane\'s rhythm, never under the floor', () => {
+  const pts = Array.from({ length: 6 }, (_, i) => [i * 100, 'X']);
+  assert.equal(G.runs(pts).length, 1);   // 100 s apart, every time: one clip
+  assert.equal(G.runs([[0, 'X'], [G.RUN_GAP_MIN_S - 1, 'X']]).length, 1);
+});
+
+test('readings arrive out of order: sorted first', () => {
+  const r = G.runs([[20, 'B'], [0, 'A'], [10, 'A']]);
+  assert.deepEqual(r.map((x) => x.value), ['A', 'B']);
+});
+
+test('runAt finds the clip at a time, nothing between clips', () => {
+  const r = G.runs([[0, 'ON'], [10, 'ON'], [1000, 'OFF']], { gap: 60 });
+  assert.equal(G.runAt(r, 5).value, 'ON');
+  assert.equal(G.runAt(r, 500), null);
+  assert.equal(G.runAt(r, 1000).value, 'OFF');
+  assert.equal(G.runAt(r, -1), null);
+});
+
+test('valueOf reads what the store keeps', () => {
+  assert.deepEqual(G.valueOf('{"origin":"visa:34401A","value":"-6.89000000E-04"}'), { value: -6.89e-4, unit: '' });
+  assert.deepEqual(G.valueOf('{"value":0.0,"unit":"Hz","command":":MEAS:FREQ?"}'), { value: 0, unit: 'Hz' });
+  assert.deepEqual(G.valueOf('"FRES"'), { value: 'FRES', unit: '' });
+  assert.deepEqual(G.valueOf('+0.00000000E-08'), { value: 0, unit: '' });
+  assert.deepEqual(G.valueOf('VOLT'), { value: 'VOLT', unit: '' });
+  assert.equal(G.valueOf(null).value, null);
+  assert.equal(G.valueOf('null').value, null);
+  assert.equal(G.valueOf('{"value":null}').value, null);
+  assert.equal(G.valueOf('{"value":""}').value, null);
+});
+
+test('exchanges: asks, answers, errors; a Write of nothing is no question', () => {
+  assert.equal(G.exchangeOf({ ts: 1, leaf: 'Write', value: null }), null);
+  assert.equal(G.exchangeOf({ ts: 1, leaf: 'Reading/x', value: '1' }), null);
+  assert.equal(G.exchangeOf({ ts: 1, leaf: 'Write', value: ':MEAS:FREQ?' }).kind, 'ask');
+  assert.equal(G.exchangeOf({ ts: 1, leaf: 'Read', value: '+1.0E+00' }).kind, 'answer');
+  const e = G.exchangeOf({ ts: 1, leaf: 'Reply', value: '{"command":"FUNCtion?","error":"bounced: no connected resource"}' });
+  assert.equal(e.kind, 'error');
+  assert.match(e.what, /FUNCtion\? — bounced/);
+  assert.equal(G.exchangeOf({ ts: 1, leaf: 'Reply', value: '{"command":"*STB?","raw":"+0"}' }).kind, 'answer');
+});
+
+test('activity: ticks closer than the gap are one busy bar; the space between is idle', () => {
+  const ev = [
+    { ts: 0, kind: 'ask' }, { ts: 0.3, kind: 'answer' },
+    { ts: 2, kind: 'ask' }, { ts: 2.1, kind: 'error', what: 'X? — bounced' },
+    { ts: 2 + G.ACTIVITY_GAP_S + 1, kind: 'ask' },
+  ];
+  const bars = G.activity(ev);
+  assert.equal(bars.length, 2);
+  assert.deepEqual([bars[0].from, bars[0].to, bars[0].count, bars[0].answers], [0, 2.1, 2, 2]);
+  assert.equal(bars[0].errors.length, 1);
+  assert.equal(bars[1].count, 1);
+});
+
+test('answers with no ask heard still count', () => {
+  assert.equal(G.activity([{ ts: 0, kind: 'answer' }, { ts: 1, kind: 'answer' }])[0].count, 2);
+});
+
+test('durations read like a person says them', () => {
+  assert.equal(G.duration(4), '4 s');
+  assert.equal(G.duration(192), '3 m 12 s');
+  assert.equal(G.duration(7500), '2 h 05 m');
+});

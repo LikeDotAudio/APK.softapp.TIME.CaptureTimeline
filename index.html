@@ -15,8 +15,13 @@
        — named by a person, kept timestamped in the device's setup
        (POST /api/os/captures/setup {aliases}), and live values keep coming in.
 
+       GANTIVITY (owner 2026-11-12, "gantt and activity"): every run of one value
+       a clip named by it, a run of answers that said nothing a hazed clip, and
+       an activity lane per track — when the unit was asked or answering.
+
        Reads only /api/os/captures* (WEB.OsApi): timeline (the devices and their
-       rig ticks), peak (each value's series), setups (aliases), recording (now). -->
+       rig ticks), peak (each value's series), reads (the raw rows behind the
+       Gantivity clips), setups (aliases), recording (now). -->
   <script>if (window.top !== window.self) document.documentElement.classList.add('apk-embedded');</script>
   <link rel="stylesheet" href="css/capture-timeline.css">
 </head>
@@ -37,6 +42,7 @@
       <button id="time-log" class="on" title="Log time: now is wide on the right, the past compresses toward the left and passes off">Log t</button>
       <button id="time-lin" title="Linear time: every second the same width">Linear t</button>
     </div>
+    <button id="gantivity" class="on" title="GANTIVITY chart: each run of one value is a clip named by it, answers that said nothing are hazed clips, and every track has an activity lane (asked / answering / idle)">▤ Gantivity</button>
     <select id="settings" title="Which settings get a lane">
       <option value="changed" selected>Settings that changed</option>
       <option value="all">Every setting</option>
@@ -62,6 +68,7 @@
   </div>
 
   <script src="vendor/apk-graph-puck/apk-graph-puck.js"></script>
+  <script src="js/gantivity.js"></script>
   <script src="js/capture-timeline.js"></script>
 </body>
 </html>
