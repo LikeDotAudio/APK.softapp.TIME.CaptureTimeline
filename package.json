@@ -1,7 +1,7 @@
 {
   "name": "capture-timeline",
   "private": true,
-  "description": "No build, no dependencies. npm test = node unit tests of the Gantivity arithmetic (js/gantivity.js) and of F / K (js/focus-kill.js).",
+  "description": "No build, no dependencies. npm test = node unit tests of the Gantivity arithmetic (js/gantivity.js) of F / K (js/focus-kill.js) and of the repeating-reading badge (js/repeats.js).",
   "scripts": {
     "test": "node --test test/*.test.js"
   }

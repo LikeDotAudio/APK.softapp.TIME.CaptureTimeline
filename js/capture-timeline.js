@@ -210,7 +210,10 @@
       const lanes = [...d.lanes.values()].filter((l) => {
         if (l.role === 'setting') {
           if (S.settings === 'none') return false;
-          if (S.settings === 'changed' && l.distinct < 2 && l.changes.length < 2) return false;
+          // a setting that never moved is hidden — unless the recorder says it repeats or is muted:
+          // its Mute / Unmute badge must be seen (js/repeats.js)
+          if (S.settings === 'changed' && l.distinct < 2 && l.changes.length < 2
+              && !(S.repeats && S.repeats.said.has(window.RepeatBadges.keyOf(d.key, l.leaf)))) return false;
         }
         return whole || aliasOf(d, l.leaf).toLowerCase().includes(m) || l.leaf.toLowerCase().includes(m);
       }).sort((a, b) => (a.role === b.role ? aliasOf(d, a.leaf).localeCompare(aliasOf(d, b.leaf)) : a.role === 'reading' ? -1 : 1));
@@ -408,12 +411,15 @@
     writeValues();
   }
 
+  // capture-timeline-repeats.js — see its header: a repeating reading's Mute / Unmute badge.
+  const { loadRepeats, paintRepeats } = window.CaptureTimelineRepeats({ API, S, esc, getJson, tracksEl });
+
   // capture-timeline-lanes.js — see its header.
   const {
     build, describeAt, writeValues,
   } = window.CaptureTimelineLanes({
     G, LIVE_EVERY_MS, OVERLOAD, S, TONES, X, aliasOf, aliasesOf, clipLabel, esc, fkButtons, fmt,
-    laneWidth, nameOf, now, num, runsOf, stamp, timeAtFrac, tracksEl, visible,
+    laneWidth, nameOf, now, num, paintRepeats, runsOf, stamp, timeAtFrac, tracksEl, visible,
   });
 
   // ------------------------------------------------------------- moving through time
@@ -459,7 +465,8 @@
       await loadIndex();
       if (series || !S.fetched) await loadSeries();
       // the reads ask again from scratch by themselves when the window reaches further back than they do
-      await Promise.all([loadLive().catch(() => {}), loadReads(false).catch(() => {}), loadControls().catch(() => {}), loadSessions().catch(() => {})]);
+      await Promise.all([loadLive().catch(() => {}), loadReads(false).catch(() => {}), loadControls().catch(() => {}), loadSessions().catch(() => {}),
+        loadRepeats().catch(() => {})]);
       build();
       buildOverview();
       draw();
@@ -492,7 +499,7 @@
     if (document.hidden) return;
     try {
       const [live, reads] = await Promise.all([loadLive(), view.follow ? loadReads(false) : new Set(), loadControls().catch(() => {}),
-        loadSessions().catch(() => {})]);   // LIVE: the clips grow with the newest reads
+        loadSessions().catch(() => {}), loadRepeats().catch(() => {})]);   // LIVE: the clips grow with the newest reads
       const changed = new Set([...live, ...reads]);
       drawSessions();
       if (view.follow && changed.size) scheduleDraw(changed); else writeValues();   // only the tracks whose data came in

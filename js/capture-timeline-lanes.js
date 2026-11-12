@@ -15,7 +15,7 @@ window.CaptureTimelineLanes = function (c) {
   'use strict';
   const {
     G, LIVE_EVERY_MS, OVERLOAD, S, TONES, X, aliasOf, aliasesOf, clipLabel, esc, fkButtons, fmt,
-    laneWidth, nameOf, now, num, runsOf, stamp, timeAtFrac, tracksEl, visible,
+    laneWidth, nameOf, now, num, paintRepeats, runsOf, stamp, timeAtFrac, tracksEl, visible,
   } = c;
 
   function build() {
@@ -51,11 +51,12 @@ window.CaptureTimelineLanes = function (c) {
                      title="What this value is measuring — type to name it, empty to forget (${esc(l.leaf)})">
               <span class="value"></span>
             </div>
-            <div class="leaf">${esc(l.leaf)}</div><span class="said"></span>
+            <div class="leaf">${esc(l.leaf)}</div><div class="rep"></div><span class="said"></span>
           </div><canvas data-kind="${l.kind}"></canvas></div>`;
         }).join('')}
       </div>`;
     }).join('');
+    if (paintRepeats) paintRepeats();   // the recorder's word on repeating / muted readings, at once
   }
 
   function laneOf(rowEl) {
