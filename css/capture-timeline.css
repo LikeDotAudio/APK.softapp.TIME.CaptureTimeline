@@ -35,6 +35,17 @@ button.on { background: var(--accent); color: #111; border-color: var(--accent);
 .corner { padding: 6px 10px; color: var(--dim); font-size: 10px; text-transform: uppercase; letter-spacing: .06em;
           border-right: 1px solid var(--edge); }
 #ruler { width: 100%; height: 26px; display: block; cursor: col-resize; }
+/* TIMELINES — every track at a glance, one tick per captured rig (moved here from Recording, owner 2026-11-12) */
+.overview { border-bottom: 2px solid var(--edge); background: var(--panel); max-height: 38%; display: flex; flex-direction: column; }
+.overview h2 { margin: 0; padding: 5px 10px; font-size: 10px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: #8a8a8a; }
+.overview h2 small { text-transform: none; letter-spacing: 0; font-weight: 400; color: #666; margin-left: 8px; }
+.ov-rows { overflow-y: auto; padding-bottom: 4px; }
+.ov-row { display: grid; grid-template-columns: var(--head) 1fr; height: 18px; }
+.ov-row .ov-name { padding: 0 8px 0 10px; border-right: 1px solid var(--edge); font-family: ui-monospace, Menlo, Consolas, monospace;
+                   font-size: 11px; color: #aaa; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; line-height: 18px;
+                   border-left: 4px solid var(--tone); }
+.ov-row .ov-name:hover, .ov-row.parked .ov-name { color: var(--ink); }
+.ov-row canvas { width: 100%; height: 18px; display: block; cursor: pointer; }
 .tracks { flex: 1; overflow-y: auto; overflow-x: hidden; }
 .empty { color: var(--dim); font-style: italic; padding: 16px; }
 

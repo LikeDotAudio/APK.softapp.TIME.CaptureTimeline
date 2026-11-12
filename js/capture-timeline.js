@@ -19,6 +19,13 @@
  * and the drawing scrolls with the clock. Hover any lane: every head shows
  * what each value was at that moment.
  *
+ * TIMELINES (on top, moved here from Recording, owner 2026-11-12: "this
+ * timeline of recordings should be in the rerecording player … this is now a
+ * multi track recorder"): every track at a glance, one tick per captured rig,
+ * red where it turned dead. Click a tick and the PLAYHEAD parks on that rig —
+ * every lane head shows its value then, the track scrolls into view; Esc or
+ * ● LIVE lets go. Click a name: its track. ?device=&ts= opens parked.
+ *
  * Mouse: drag on the ruler zooms into a stretch, double-click it for the whole
  * window; Ctrl/⌘ + wheel zooms around the cursor; Shift + wheel pans.
  */
@@ -47,6 +54,7 @@
     match: '',
     signature: '',
     scrub: null,
+    park: null,               // { device, ts } the rig the playhead is parked on
   };
 
   // ------------------------------------------------------------- small helpers
@@ -266,6 +274,60 @@
     }).join('');
   }
 
+  // ------------------------------------------------------------- the timelines (every track at a glance)
+  const ovEl = $('ov-rows');
+  const toneOf = (key) => TONES[[...S.devices.keys()].sort().indexOf(key) % TONES.length];
+  let ovSignature = '';
+  function buildOverview() {
+    const shown = visible().map(({ d }) => d);
+    const sig = shown.map((d) => `${d.key}=${nameOf(d)}`).join('|');
+    if (sig === ovSignature) return;
+    ovSignature = sig;
+    ovEl.innerHTML = shown.length ? shown.map((d) => `<div class="ov-row" data-device="${esc(d.key)}" style="--tone:${toneOf(d.key)}">
+        <span class="ov-name" title="${esc(d.key)} — click: its track">${esc(nameOf(d))}</span><canvas></canvas></div>`).join('')
+      : `<div class="empty">${S.devices.size ? 'Nothing matches.' : 'Nothing captured in this window yet.'}</div>`;
+  }
+  function drawOverview() {
+    ovEl.querySelectorAll('.ov-row').forEach((rowEl) => {
+      const d = S.devices.get(rowEl.dataset.device);
+      if (!d) return;
+      const parked = S.park && S.park.device === d.key;
+      rowEl.classList.toggle('parked', !!parked);
+      const [g, w, h] = sized(rowEl.querySelector('canvas'));
+      g.fillStyle = 'rgba(255,255,255,.02)'; g.fillRect(0, 1, w, h - 2);
+      grid(g, w, h);
+      g.fillStyle = toneOf(d.key);
+      for (const t of d.ticks) { if (t < view.from || t > view.to) continue; g.fillRect(X(t, w), 3, 2, h - 6); }
+      if (parked) { g.fillStyle = '#fff'; g.fillRect(X(S.park.ts, w) - 1, 1, 3, h - 2); }
+      g.fillStyle = '#e5484d';
+      for (const a of d.attention) {
+        if (a.ts < view.from || a.ts > view.to) continue;
+        g.beginPath(); g.arc(X(a.ts, w), h / 2, 4, 0, Math.PI * 2); g.fill();
+      }
+    });
+  }
+  function trackEl(key) {
+    return [...tracksEl.querySelectorAll('.track')].find((t) => t.dataset.device === key);
+  }
+  function park(key, ts) {
+    S.park = ts == null ? null : { device: key, ts };
+    draw();
+    if (S.park) { const t = trackEl(key); if (t) t.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); }
+  }
+  ovEl.addEventListener('click', (e) => {
+    const rowEl = e.target.closest('.ov-row');
+    if (!rowEl) return;
+    const d = S.devices.get(rowEl.dataset.device);
+    if (!d) return;
+    if (e.target.classList.contains('ov-name')) { const t = trackEl(d.key); if (t) t.scrollIntoView({ block: 'start', behavior: 'smooth' }); return; }
+    const at = timeAtClient(e.clientX);
+    const near = d.ticks.reduce((best, ts) => (best == null || Math.abs(ts - at) < Math.abs(best - at) ? ts : best), null);
+    if (near != null) park(d.key, near);
+  });
+  ovEl.addEventListener('mousemove', (e) => { if (e.target.tagName === 'CANVAS') showCursor(e.clientX); else if (S.scrub != null) hideCursor(); });
+  ovEl.addEventListener('mouseleave', () => hideCursor());
+  window.addEventListener('keydown', (e) => { if (e.key === 'Escape' && S.park && e.target.tagName !== 'INPUT') park(null, null); });
+
   function laneOf(rowEl) {
     const d = S.devices.get(rowEl.closest('.track').dataset.device);
     return d && rowEl.dataset.leaf ? [d, d.lanes.get(rowEl.dataset.leaf)] : [d, null];
@@ -292,7 +354,8 @@
       const el = rowEl.querySelector('.value');
       if (!lane || !el) return;
       let value, cls = '';
-      if (S.scrub != null) { value = valueAt(lane, S.scrub); cls = 'scrub'; }
+      const at = S.scrub != null ? S.scrub : S.park ? S.park.ts : null;
+      if (at != null) { value = valueAt(lane, at); cls = 'scrub'; }
       else {
         const live = S.live[d.key];
         const r = live && live.rows[lane.leaf];
@@ -340,6 +403,7 @@
     }
     const n = now();
     if (n >= view.from && n <= view.to) { g.fillStyle = 'rgba(229,72,77,.5)'; g.fillRect(X(n, w) - 0.5, 0, 1, h); }
+    if (S.park && S.park.ts >= view.from && S.park.ts <= view.to) { g.fillStyle = 'rgba(255,255,255,.55)'; g.fillRect(X(S.park.ts, w) - 0.5, 0, 1, h); }
   }
 
   // LOG TIME (owner 2026-11-11: "all data loggers ... that doppler time").
@@ -448,6 +512,7 @@
 
   function draw() {
     drawRuler();
+    drawOverview();
     tracksEl.querySelectorAll('.track').forEach((trackEl) => {
       const d = S.devices.get(trackEl.dataset.device);
       if (!d) return;
@@ -591,6 +656,7 @@
       if (series || !S.fetched) await loadSeries();
       await loadLive().catch(() => {});
       build();
+      buildOverview();
       draw();
       status();
     } catch (err) {
@@ -660,7 +726,7 @@
       e.target.blur();
     }
   });
-  tracksEl.addEventListener('focusout', (e) => { if (e.target.tagName === 'INPUT') save(e.target).then(() => { build(); draw(); }); });
+  tracksEl.addEventListener('focusout', (e) => { if (e.target.tagName === 'INPUT') save(e.target).then(() => { build(); buildOverview(); draw(); }); });
 
   tracksEl.addEventListener('click', (e) => {
     const trackEl = e.target.closest('.track');
@@ -673,7 +739,7 @@
       if (S.solo.has(key)) S.solo.delete(key); else S.solo.add(key);
     } else return;
     S.signature = '';
-    build(); draw(); status();
+    build(); buildOverview(); draw(); status();
   });
 
   // ------------------------------------------------------------- scrubbing and zooming with the mouse
@@ -754,7 +820,7 @@
     S.fetched = null;
     setView(now() - span, now(), true);
   }));
-  $('follow').addEventListener('click', () => setView(view.from, view.from + view.span, !view.follow));
+  $('follow').addEventListener('click', () => { if (!view.follow) S.park = null; setView(view.from, view.from + view.span, !view.follow); });
   $('zoom-in').addEventListener('click', () => zoom(0.5));
   $('zoom-out').addEventListener('click', () => zoom(2));
   function setTimeAxis(log) {
@@ -770,7 +836,7 @@
   let typing = null;
   $('match').addEventListener('input', (e) => {
     clearTimeout(typing);
-    typing = setTimeout(() => { S.match = e.target.value; build(); draw(); status(); }, 200);
+    typing = setTimeout(() => { S.match = e.target.value; build(); buildOverview(); draw(); status(); }, 200);
   });
   new ResizeObserver(() => draw()).observe(tracksEl);
 
@@ -786,5 +852,11 @@
   const span = Number(params.get('span')) || 3600;
   view.span = span; view.to = now(); view.from = view.to - span;
   document.querySelectorAll('[data-span]').forEach((b) => b.classList.toggle('on', Number(b.dataset.span) === span));
+  // ?device=&ts= — opened on a rig (Recording's snapshot): parked there, the window around it
+  const atTs = Number(params.get('ts'));
+  if (params.get('device') && atTs) {
+    S.park = { device: params.get('device'), ts: atTs };
+    if (now() - atTs > span * 0.9) { view.follow = false; view.to = atTs + span / 2; view.from = view.to - span; $('follow').classList.remove('on'); }
+  }
   refresh(true);
 })();
