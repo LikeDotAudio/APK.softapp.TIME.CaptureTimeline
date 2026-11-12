@@ -4,14 +4,14 @@ Is `TIME.CaptureTimeline` deployed? Written by `.apk.scripts/smoke.py` from the 
 
 ← [Wiki home](../README.md)
 
-**❌ FAIL** — 1/3 checks, since 2026-11-04 23:43 EST
+**❌ FAIL** — 2/3 checks, since 2026-11-12 00:16 EST
 
 | Check | Target | Result | Detail |
 |---|---|---|---|
-| pushed | origin | ❌ | no upstream branch |
-| web | [index.html](https://apk.audio/APK%3ASoftapps/TIME/TIME.CaptureTimeline/index.html) | ❌ | HTTPError: HTTP Error 404: Not Found |
+| pushed | [APK.softapp.TIME.CaptureTimeline](https://github.com/LikeDotAudio/APK.softapp.TIME.CaptureTimeline.git) | ❌ | 1 commit(s) not pushed |
+| web | [index.html](https://apk.audio/APK%3ASoftapps/TIME/TIME.CaptureTimeline/index.html) | ✅ | HTTP 200 |
 | app | `OS/Capture Timeline` → `PODS/POD.THIN/Softapps/TIME/TIME.CaptureTimeline/index.html` | ✅ | present |
 
 Re-run: `python3 .apk.scripts/smoke.py PODS/POD.THIN/Softapps/TIME/TIME.CaptureTimeline`
 
-<!-- smoke:sig 7f557c096272 since 2026-11-04 23:43 EST -->
+<!-- smoke:sig 54e197d60a1a since 2026-11-12 00:16 EST -->
