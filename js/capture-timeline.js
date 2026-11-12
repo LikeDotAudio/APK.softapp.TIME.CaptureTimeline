@@ -651,6 +651,28 @@
     $('select').hidden = true;
   });
   ruler.addEventListener('dblclick', () => setView(0, view.span = Number(document.querySelector('[data-span].on')?.dataset.span || 3600), true));
+
+  // THE SPACEMOUSE FLIES THE TIME AXIS (vendor/apk-graph-puck, owner 2026-11-11:
+  // "anything with a graph"): slide pans, push down zooms in about the pointer —
+  // about now while LIVE — and a button is the double-click above. Panning back
+  // to now picks LIVE up again. Lanes keep their own scales: no y range.
+  if (window.APKGraphPuck && window.APKGraphPuck.attach) {
+    window.APKGraphPuck.attach({
+      el: $('arrange'),
+      name: 'Capture Timeline',
+      plotRect: () => {
+        const r = $('ruler').getBoundingClientRect();
+        const a = $('arrange').getBoundingClientRect();
+        return { left: r.left, top: a.top, width: r.width, height: a.height };
+      },
+      getView: () => ({ x: [view.from, view.to], y: null }),
+      // LIVE stays LIVE while the right edge holds (a zoom about now), and
+      // comes back when the hand pans past now; panning back into the past leaves it.
+      setView: (v) => setView(v.x[0], v.x[1], (view.follow && v.x[1] >= view.to) || v.x[1] >= now()),
+      reset: () => setView(0, view.span = Number(document.querySelector('[data-span].on')?.dataset.span || 3600), true),
+      anchorX: () => (view.follow ? 1 : null),
+    });
+  }
   ruler.addEventListener('mouseleave', () => { if (!drag) hideCursor(); });
 
   // ------------------------------------------------------------- the transport
