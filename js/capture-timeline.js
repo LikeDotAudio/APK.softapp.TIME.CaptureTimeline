@@ -806,7 +806,7 @@
       }
     }
     const lastClip = clips[clips.length - 1];
-    const on = lastClip && lastClip.kind === 'record' && lastClip.open && lastClip.to >= end - 1;
+    const on = !!(lastClip && lastClip.kind === 'record' && lastClip.open && lastClip.to >= end - 1);
     if (nowEl) {
       nowEl.textContent = !sx.running ? 'recorder silent' : on ? 'recording' : 'stopped';
       nowEl.className = `value${on ? ' rec' : ' stale'}`;

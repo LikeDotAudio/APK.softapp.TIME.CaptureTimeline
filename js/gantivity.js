@@ -57,6 +57,9 @@
      to now (the next answer is due); past that it ends AT the last answer and the
      stretch since is haze — "quiet since …", never drawn like the value went on. */
   const QUIET_AFTER_S = 10;
+  /* An open RECORD session is proven by the recorder's status row, said every 10 s
+     (CAPTURE.Recorder status_every_s): three of those missed and it is haze. */
+  const SESSION_QUIET_S = 30;
 
   /* What one stored payload says, as capture_peak.value_of reads it on the
      server: `{"value": "+1.5E-03", "unit": "s"}` (NAB ALL), a reading envelope
@@ -247,7 +250,7 @@
        'haze'    after a session the recorder never closed and has not said it is
                  still recording (unproven), or past an open one's last word
      Stopped time is no clip: nothing was being recorded there. */
-  function sessionClips(sessions, end, said, quiet = QUIET_AFTER_S) {
+  function sessionClips(sessions, end, said, quiet = SESSION_QUIET_S) {
     const out = [];
     for (const s of (sessions || []).slice().sort((a, b) => a.from - b.from)) {
       if (!s || !Number.isFinite(s.from)) continue;
@@ -272,7 +275,7 @@
   }
 
   const G = {
-    RUN_TOLERANCE, RUN_GAP_FACTOR, RUN_GAP_MIN_S, ACTIVITY_GAP_S, QUIET_AFTER_S, GAP,
+    RUN_TOLERANCE, RUN_GAP_FACTOR, RUN_GAP_MIN_S, ACTIVITY_GAP_S, QUIET_AFTER_S, SESSION_QUIET_S, GAP,
     valueOf, isNull, isGap, same, usualSpacing, runs, runAt, segments, decimate, exchangeOf, activity, held, sessionClips, duration,
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = G;
