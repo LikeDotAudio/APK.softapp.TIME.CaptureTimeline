@@ -43,6 +43,7 @@
     solo: new Set(),
     folded: new Set(remember('folded', [])),
     settings: 'changed',
+    logTime: remember('logTime', true),
     match: '',
     signature: '',
     scrub: null,
@@ -321,19 +322,38 @@
   }
 
   function grid(g, w, h) {
-    const step = niceStep(w);
+    const lines = timeGrid(w);
     g.strokeStyle = 'rgba(255,255,255,.035)';
     g.beginPath();
-    for (let t = Math.ceil(view.from / step) * step; t < view.to; t += step) {
-      const x = Math.round(X(t, w)) + 0.5;
+    for (const m of lines.majors) {
+      const x = Math.round(X(m.t, w)) + 0.5;
       g.moveTo(x, 0); g.lineTo(x, h);
     }
     g.stroke();
+    if (S.logTime) {   // the decade minors, fainter: the grid thickens into the past
+      g.strokeStyle = 'rgba(255,255,255,.018)';
+      g.beginPath();
+      for (const t of lines.minors) { const x = Math.round(X(t, w)) + 0.5; g.moveTo(x, 0); g.lineTo(x, h); }
+      g.stroke();
+    }
     const n = now();
     if (n >= view.from && n <= view.to) { g.fillStyle = 'rgba(229,72,77,.5)'; g.fillRect(X(n, w) - 0.5, 0, 1, h); }
   }
 
-  const X = (t, w) => ((t - view.from) / (view.to - view.from)) * w;
+  // LOG TIME (owner 2026-11-11: "all data loggers ... that doppler time").
+  // The right edge is wide; the further back, the tighter it packs, until it
+  // passes off the left. Age from the right edge is warped by ln(1 + age/knee),
+  // the last span/200 near-linear. Monotonic, so every drawing and the scrub
+  // cursor go through X / timeAtFrac unchanged.
+  const knee = () => Math.max(1, (view.to - view.from) / 200);
+  const X = (t, w) => (S.logTime
+    ? (1 - Math.log1p(Math.max(0, view.to - t) / knee()) / Math.log1p((view.to - view.from) / knee())) * w
+    : ((t - view.from) / (view.to - view.from)) * w);
+  const timeAtFrac = (f) => {
+    if (!S.logTime) return view.from + f * (view.to - view.from);
+    const k = knee();
+    return view.to - k * Math.expm1((1 - f) * Math.log1p((view.to - view.from) / k));
+  };
 
   function drawTicks(canvas, d) {
     const [g, w, h] = sized(canvas);
@@ -453,19 +473,51 @@
     if (step >= 60) return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
     return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
   }
+  // Linear: a nice step of wall-clock times. Log: round ages back from the
+  // right edge (now, -5 s ... -1 d) at least 70 px apart, and a minor at every
+  // 1..9 of each decade, so the grid thickens into the past.
+  function timeGrid(w) {
+    const majors = [], minors = [];
+    if (!S.logTime) {
+      const step = niceStep(w);
+      for (let t = Math.ceil(view.from / step) * step; t < view.to; t += step) majors.push({ t, text: label(t, step) });
+      const minor = step / 5;
+      for (let t = Math.ceil(view.from / minor) * minor; t < view.to; t += minor) minors.push(t);
+      return { majors, minors };
+    }
+    const span = view.to - view.from;
+    const ago = (a) => (a === 0 ? (view.follow ? 'now' : label(view.to, 1))
+      : a >= 86400 ? `-${+(a / 86400).toFixed(1)}d`
+      : a >= 3600 ? `-${+(a / 3600).toFixed(1)}h`
+      : a >= 60 ? `-${+(a / 60).toFixed(1)}m` : `-${a}s`);
+    let lastX = Infinity;
+    for (const a of [0].concat(STEPS, [259200, 604800, 1209600, 2592000])) {
+      if (a > span) break;
+      const t = view.to - a, x = X(t, w);
+      if (a && lastX - x < 70) continue;
+      majors.push({ t, text: ago(a) }); lastX = x;
+    }
+    for (let d = 1; d < span; d *= 10) {
+      for (let k = 1; k < 10; k++) if (d * k < span) minors.push(view.to - d * k);
+    }
+    return { majors, minors };
+  }
   function drawRuler() {
     const canvas = $('ruler');
     const [g, w, h] = sized(canvas);
-    const step = niceStep(w);
+    const { majors, minors } = timeGrid(w);
     g.strokeStyle = '#444'; g.fillStyle = '#aaa'; g.font = '10px ui-monospace, monospace'; g.textBaseline = 'top';
     g.beginPath();
-    for (let t = Math.ceil(view.from / step) * step; t < view.to; t += step) {
-      const x = Math.round(X(t, w)) + 0.5;
+    for (const m of majors) {
+      const x = Math.round(X(m.t, w)) + 0.5;
       g.moveTo(x, h - 8); g.lineTo(x, h);
-      g.fillText(label(t, step), x + 3, 4);
+      // the right-edge label sits left of its tick, or it would fall off the ruler
+      const edge = S.logTime && m.t >= view.to;
+      g.textAlign = edge ? 'right' : 'left';
+      g.fillText(m.text, edge ? x - 3 : x + 3, 4);
     }
-    const minor = step / 5;
-    for (let t = Math.ceil(view.from / minor) * minor; t < view.to; t += minor) {
+    g.textAlign = 'left';
+    for (const t of minors) {
       const x = Math.round(X(t, w)) + 0.5;
       g.moveTo(x, h - 3); g.lineTo(x, h);
     }
@@ -504,7 +556,7 @@
 
   const timeAtClient = (clientX) => {
     const box = $('ruler').getBoundingClientRect();
-    return view.from + ((clientX - box.left) / box.width) * (view.to - view.from);
+    return timeAtFrac((clientX - box.left) / box.width);
   };
 
   // ------------------------------------------------------------- refreshing
@@ -684,6 +736,15 @@
   $('follow').addEventListener('click', () => setView(view.from, view.from + view.span, !view.follow));
   $('zoom-in').addEventListener('click', () => zoom(0.5));
   $('zoom-out').addEventListener('click', () => zoom(2));
+  function setTimeAxis(log) {
+    S.logTime = log;
+    keep('logTime', log);
+    $('time-log').classList.toggle('on', log);
+    $('time-lin').classList.toggle('on', !log);
+    draw();
+  }
+  $('time-log').addEventListener('click', () => setTimeAxis(true));
+  $('time-lin').addEventListener('click', () => setTimeAxis(false));
   $('settings').addEventListener('change', (e) => { S.settings = e.target.value; keep('settings', S.settings); build(); draw(); status(); });
   let typing = null;
   $('match').addEventListener('input', (e) => {
@@ -698,6 +759,9 @@
   $('settings').value = S.settings;
   S.match = params.get('match') || '';
   $('match').value = S.match;
+  if (params.has('log')) S.logTime = params.get('log') !== '0';
+  $('time-log').classList.toggle('on', S.logTime);
+  $('time-lin').classList.toggle('on', !S.logTime);
   const span = Number(params.get('span')) || 3600;
   view.span = span; view.to = now(); view.from = view.to - span;
   document.querySelectorAll('[data-span]').forEach((b) => b.classList.toggle('on', Number(b.dataset.span) === span));
