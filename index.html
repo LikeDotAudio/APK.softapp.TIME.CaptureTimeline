@@ -27,7 +27,8 @@
 
        Reads only /api/os/captures* (WEB.OsApi): timeline (the devices and their
        rig ticks), peak (each value's series), reads (the raw rows behind the
-       Gantivity clips), setups (aliases), recording (now). -->
+       Gantivity clips), sessions (when RECORD was on: the session lane), setups
+       (aliases), recording (now). -->
   <script>if (window.top !== window.self) document.documentElement.classList.add('apk-embedded');</script>
   <link rel="stylesheet" href="css/capture-timeline.css">
 </head>
@@ -63,6 +64,10 @@
     <div class="ruler-row">
       <div class="corner">Track · alias · value now</div>
       <canvas id="ruler" title="Drag to zoom into a stretch · double-click for the whole window"></canvas>
+    </div>
+    <div class="sessions-row" id="sessions-row">
+      <div class="corner">⏺ Record sessions <span class="value" id="sessions-now">…</span></div>
+      <canvas id="sessions"></canvas>
     </div>
     <section class="overview" id="overview" aria-label="Timelines">
       <h2>Timelines — one tick per captured rig <small>click a tick: the playhead parks on that rig, every lane shows its value then · Esc lets go</small></h2>

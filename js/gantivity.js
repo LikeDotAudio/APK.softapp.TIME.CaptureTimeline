@@ -52,6 +52,12 @@
   /* Exchanges closer than this merge into one busy bar on the activity lane. */
   const ACTIVITY_GAP_S = 5;
 
+  /* QUIET (ROAD-3744, owner rule: unproven = haze). A value is held only as long as
+     something proves it: within this many seconds of its last answer the clip runs on
+     to now (the next answer is due); past that it ends AT the last answer and the
+     stretch since is haze — "quiet since …", never drawn like the value went on. */
+  const QUIET_AFTER_S = 10;
+
   /* What one stored payload says, as capture_peak.value_of reads it on the
      server: `{"value": "+1.5E-03", "unit": "s"}` (NAB ALL), a reading envelope
      `{"origin":…, "value": "1"}`, a /Reply `{"raw": …}`, `+1.0E+00`, `"VOLT"`.
@@ -225,6 +231,38 @@
     return out;
   }
 
+  /* HELD — how far a value last proven at `lastTs` may be drawn, the view ending at
+     `end`: { to, haze } — `to` where its clip ends, `haze` { from, to } the unproven
+     stretch after it (null while the last answer is within `quiet` seconds). */
+  function held(lastTs, end, quiet = QUIET_AFTER_S) {
+    if (!Number.isFinite(lastTs)) return { to: end, haze: null };
+    if (end - lastTs <= quiet) return { to: Math.max(lastTs, end), haze: null };
+    return { to: lastTs, haze: { from: lastTs, to: end } };
+  }
+
+  /* THE SESSION LANE — when RECORD was on (GET /api/os/captures/sessions:
+     [{from, to, open, unproven, why}]) as clips { from, to, kind, why }:
+       'record'  a session; an open one runs on to now only as `held` allows
+                 from when the recorder last said so (`said`)
+       'haze'    after a session the recorder never closed and has not said it is
+                 still recording (unproven), or past an open one's last word
+     Stopped time is no clip: nothing was being recorded there. */
+  function sessionClips(sessions, end, said, quiet = QUIET_AFTER_S) {
+    const out = [];
+    for (const s of (sessions || []).slice().sort((a, b) => a.from - b.from)) {
+      if (!s || !Number.isFinite(s.from)) continue;
+      if (s.open) {
+        const h = held(Number.isFinite(said) ? Math.max(said, s.from) : s.to, end, quiet);
+        out.push({ from: s.from, to: h.to, kind: 'record', open: true, why: null });
+        if (h.haze) out.push({ ...h.haze, kind: 'haze', why: 'the recorder has not said it is still recording' });
+        continue;
+      }
+      out.push({ from: s.from, to: s.to, kind: 'record', open: false, why: s.why || 'STOP' });
+      if (s.unproven && end > s.to) out.push({ from: s.to, to: end, kind: 'haze', why: s.why || 'unproven' });
+    }
+    return out;
+  }
+
   /* A duration a person reads: 4 s, 3 m 12 s, 2 h 05 m. */
   function duration(s) {
     s = Math.max(0, Math.round(s));
@@ -234,8 +272,8 @@
   }
 
   const G = {
-    RUN_TOLERANCE, RUN_GAP_FACTOR, RUN_GAP_MIN_S, ACTIVITY_GAP_S, GAP,
-    valueOf, isNull, isGap, same, usualSpacing, runs, runAt, segments, decimate, exchangeOf, activity, duration,
+    RUN_TOLERANCE, RUN_GAP_FACTOR, RUN_GAP_MIN_S, ACTIVITY_GAP_S, QUIET_AFTER_S, GAP,
+    valueOf, isNull, isGap, same, usualSpacing, runs, runAt, segments, decimate, exchangeOf, activity, held, sessionClips, duration,
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = G;
   else root.Gantivity = G;

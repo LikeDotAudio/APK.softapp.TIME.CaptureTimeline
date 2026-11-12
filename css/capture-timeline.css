@@ -35,6 +35,13 @@ button.on { background: var(--accent); color: #111; border-color: var(--accent);
 .corner { padding: 6px 10px; color: var(--dim); font-size: 10px; text-transform: uppercase; letter-spacing: .06em;
           border-right: 1px solid var(--edge); }
 #ruler { width: 100%; height: 26px; display: block; cursor: col-resize; }
+.sessions-row { display: grid; grid-template-columns: var(--head) 1fr; border-bottom: 1px solid var(--edge); background: var(--panel); }
+.sessions-row[hidden] { display: none; }
+.sessions-row .corner { display: flex; align-items: center; gap: 8px; }
+.sessions-row .value { text-transform: none; letter-spacing: 0; margin-left: auto; color: var(--ink); }
+.sessions-row .value.rec { color: var(--dead); font-weight: 700; }
+.sessions-row .value.stale { color: var(--dim); }
+#sessions { width: 100%; height: 22px; display: block; }
 /* TIMELINES — every track at a glance, one tick per captured rig (moved here from Recording, owner 2026-11-12) */
 .overview { border-bottom: 2px solid var(--edge); background: var(--panel); max-height: 38%; display: flex; flex-direction: column; }
 .overview h2 { margin: 0; padding: 5px 10px; font-size: 10px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: #8a8a8a; }

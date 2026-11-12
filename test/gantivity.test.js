@@ -152,3 +152,24 @@ test('decimation keeps at most the low and high of each pixel column, in time or
   assert.equal(Math.max(...out.map((p) => p[1])), hi);
   assert.deepEqual(G.decimate([[0, 1]], (t) => t), [[0, 1]]);
 });
+
+// ------------------------------------------------------------- QUIET and the session lane (ROAD-3744)
+
+test('a value is held to now only while its last answer is fresh; past that it ends there and haze follows', () => {
+  assert.deepEqual(G.held(95, 100), { to: 100, haze: null }, 'answered 5 s ago: runs on to now');
+  assert.deepEqual(G.held(50, 100), { to: 50, haze: { from: 50, to: 100 } }, 'quiet 50 s: ends at its last answer');
+  assert.deepEqual(G.held(NaN, 100), { to: 100, haze: null });
+});
+
+test('the session lane: a closed session is one clip, an open one runs on only while the recorder says so', () => {
+  const s = [{ from: 10, to: 20, open: false, why: 'STOP' }, { from: 30, to: 98, open: true }];
+  assert.deepEqual(G.sessionClips(s, 100, 98).map((c) => [c.from, c.to, c.kind]), [[10, 20, 'record'], [30, 100, 'record']]);
+  const quiet = G.sessionClips(s, 200, 98).map((c) => [c.from, c.to, c.kind]);
+  assert.deepEqual(quiet.slice(1), [[30, 98, 'record'], [98, 200, 'haze']], 'the recorder silent since 98: haze, never RECORD');
+});
+
+test('a session the recorder never closed and is not running for ends at its last status, then haze', () => {
+  const c = G.sessionClips([{ from: 30, to: 55, open: false, unproven: true, why: 'not said since' }], 900, 55);
+  assert.deepEqual(c.map((x) => [x.from, x.to, x.kind]), [[30, 55, 'record'], [55, 900, 'haze']]);
+  assert.deepEqual(G.sessionClips([], 9), []);
+});

@@ -67,6 +67,12 @@
  * are decimated to the pixel width (Gantivity.decimate), an offline unit is not fetched
  * for again, and everything pauses while the tab is hidden.
  *
+ * THE SESSION LANE (ROAD-3744): under the ruler, when ⏺ RECORD was on — every
+ * RECORD / STOP edge the recorder logged (GET /api/os/captures/sessions), one clip
+ * per session; an open one runs on to now only while the recorder keeps saying it
+ * is recording (Gantivity.held), else haze. A summary-drawn word lane ends at its
+ * last answer too: quiet past Gantivity.QUIET_AFTER_S, the stretch since is haze.
+ *
  * Mouse: drag on the ruler zooms into a stretch, double-click it for the whole
  * window; Ctrl/⌘ + wheel zooms around the cursor; Shift + wheel pans.
  */
@@ -111,6 +117,7 @@
     controls: { focus: new Set(), killed: new Set(), asked: { focus: new Map(), kill: new Map() }, loaded: false },
     flash: new Map(),         // key -> { cursor, pending, lit, asking } the focus light of a focused unit
     offline: {},              // key -> { since, why } — the recorder's tombstoned units
+    sessions: null,           // { sessions: [{from, to, open, unproven, why}], said, running } — when RECORD was on
   };
 
   // ------------------------------------------------------------- small helpers
@@ -720,10 +727,12 @@
     if (runs) drawClips(g, w, h, runs, lane, null, right);
     const c = lane.changes;
     g.font = '10px ui-monospace, monospace'; g.textBaseline = 'middle';
+    // the last value is held only as far as its last answer proves (ROAD-3744): quiet, it ends there and haze follows
+    const tail = G.held(lane.lastTs || (c.length ? c[c.length - 1][0] : NaN), Math.min(view.to, now()));
     for (let i = 0; i < c.length; i++) {
       if (c[i][1] == null) continue;          // the gap: nothing drawn
       const t0 = c[i][0];
-      const t1 = i + 1 < c.length ? c[i + 1][0] : Math.max(lane.lastTs, view.follow ? now() : 0);
+      const t1 = i + 1 < c.length ? c[i + 1][0] : Math.max(t0, tail.to);
       if (t1 < view.from || t0 > view.to) continue;
       const x0 = Math.max(0, X(t0, w)), x1 = Math.min(right, X(t1, w));
       if (x1 <= x0) continue;
@@ -738,8 +747,84 @@
         g.restore();
       }
     }
+    const last = c.length ? c[c.length - 1] : null;
+    if (last && last[1] != null && tail.haze) {
+      const x0 = Math.max(0, X(Math.max(tail.haze.from, view.from), w)), x1 = Math.min(right, X(tail.haze.to, w));
+      if (x1 - x0 > 1) quietHaze(g, x0, x1, h, tail.haze.from);
+    }
     if (d) deadZone(g, w, h, d.key, false);
   }
+  // unproven since `since`: hatched, dashed, "quiet since …" — never the value going on
+  function quietHaze(g, x0, x1, h, since) {
+    clipPath(g, x0, 2, Math.max(2, x1 - x0 - 1), h - 4, 3);
+    g.fillStyle = 'rgba(255,255,255,.025)'; g.fill();
+    g.fillStyle = hatch(g); g.fill();
+    g.setLineDash([3, 3]); g.strokeStyle = 'rgba(255,255,255,.18)'; g.lineWidth = 1; g.stroke(); g.setLineDash([]);
+    if (x1 - x0 > 110) {
+      g.save(); g.beginPath(); g.rect(x0 + 2, 0, x1 - x0 - 5, h); g.clip();
+      g.fillStyle = '#7a7a7a'; g.font = 'italic 10px ui-monospace, monospace'; g.textBaseline = 'middle';
+      g.fillText(`quiet since ${stamp(since)}`, x0 + 5, h / 2);
+      g.restore();
+    }
+  }
+
+  /* THE SESSION LANE (ROAD-3744): when ⏺ RECORD was on, from the recorder's own
+     RECORD / STOP edges. A session is a red clip; haze where the recorder has not
+     said it is still recording; stopped time is empty. */
+  async function loadSessions() {
+    const span = view.to - view.from;
+    S.sessions = await getJson(`${API}/sessions?since=${view.from - span * 0.25}`);
+  }
+  function drawSessions() {
+    const row = $('sessions-row');
+    if (!row) return;
+    row.hidden = !S.gantivity;
+    if (row.hidden) return;
+    const canvas = $('sessions');
+    const [g, w, h] = sized(canvas);
+    grid(g, w, h);
+    const sx = S.sessions;
+    const nowEl = $('sessions-now');
+    if (!sx) { if (nowEl) nowEl.textContent = '…'; return; }
+    const end = Math.min(view.to, now());
+    const clips = G.sessionClips(sx.sessions, view.follow ? now() : end, sx.running ? sx.said : NaN);
+    g.font = '10px ui-monospace, monospace'; g.textBaseline = 'middle';
+    for (const c of clips) {
+      if (c.to < view.from || c.from > view.to) continue;
+      const x0 = Math.max(0, X(Math.max(c.from, view.from), w)), x1 = Math.min(w, X(Math.min(c.to, view.to), w));
+      if (c.kind === 'haze') { if (x1 - x0 > 1) quietHaze(g, x0, x1, h, c.from); continue; }
+      const cw = Math.max(2, x1 - x0 - 1);
+      clipPath(g, x0, 2, cw, h - 4, 3);
+      g.fillStyle = 'rgba(229,72,77,.28)'; g.fill();
+      g.strokeStyle = 'rgba(229,72,77,.8)'; g.lineWidth = 1; g.stroke();
+      g.fillStyle = '#e5484d'; g.fillRect(x0, 2, 1.5, h - 4);
+      if (cw > 60) {
+        g.save(); g.beginPath(); g.rect(x0 + 2, 0, cw - 5, h); g.clip();
+        g.fillStyle = '#eee';
+        g.fillText(`⏺ RECORD ${G.duration(c.to - c.from)}${c.open ? '' : ` · ${c.why}`}`, x0 + 5, h / 2);
+        g.restore();
+      }
+    }
+    const lastClip = clips[clips.length - 1];
+    const on = lastClip && lastClip.kind === 'record' && lastClip.open && lastClip.to >= end - 1;
+    if (nowEl) {
+      nowEl.textContent = !sx.running ? 'recorder silent' : on ? 'recording' : 'stopped';
+      nowEl.className = `value${on ? ' rec' : ' stale'}`;
+    }
+    canvas.title = clips.length ? 'When ⏺ RECORD was on — the recorder\'s own RECORD / STOP edges; haze: it has not said it is still recording'
+      : 'RECORD was not on in this window';
+  }
+  $('sessions') && $('sessions').addEventListener('mousemove', (e) => {
+    const t = timeAtClient(e.clientX);
+    const sx = S.sessions;
+    if (!sx) return;
+    const clips = G.sessionClips(sx.sessions, now(), sx.running ? sx.said : NaN);
+    const c = clips.find((x) => x.from <= t && t <= x.to);
+    e.target.title = !c ? 'stopped — nothing recorded by RECORD here'
+      : c.kind === 'haze' ? `unproven since ${stamp(c.from)} — ${c.why}`
+      : `⏺ RECORD ${stamp(c.from)} – ${c.open ? 'now' : stamp(c.to)} (${G.duration(c.to - c.from)})${c.open ? '' : `\nended: ${c.why}`}`;
+    showCursor(e.clientX);
+  });
 
   /* LOW COST: draws are batched into one animation frame. `keys`: only these tracks
      (their own data arrived), null = every one; `clock`: the time axis moved — only
@@ -764,6 +849,7 @@
 
   function draw(only, clock) {
     drawRuler();
+    drawSessions();
     drawOverview();
     tracksEl.querySelectorAll('.track').forEach((trackEl) => {
       const d = S.devices.get(trackEl.dataset.device);
@@ -1064,7 +1150,7 @@
       await loadIndex();
       if (series || !S.fetched) await loadSeries();
       // the reads ask again from scratch by themselves when the window reaches further back than they do
-      await Promise.all([loadLive().catch(() => {}), loadReads(false).catch(() => {}), loadControls().catch(() => {})]);
+      await Promise.all([loadLive().catch(() => {}), loadReads(false).catch(() => {}), loadControls().catch(() => {}), loadSessions().catch(() => {})]);
       build();
       buildOverview();
       draw();
@@ -1096,8 +1182,10 @@
   setInterval(async () => {
     if (document.hidden) return;
     try {
-      const [live, reads] = await Promise.all([loadLive(), view.follow ? loadReads(false) : new Set(), loadControls().catch(() => {})]);   // LIVE: the clips grow with the newest reads
+      const [live, reads] = await Promise.all([loadLive(), view.follow ? loadReads(false) : new Set(), loadControls().catch(() => {}),
+        loadSessions().catch(() => {})]);   // LIVE: the clips grow with the newest reads
       const changed = new Set([...live, ...reads]);
+      drawSessions();
       if (view.follow && changed.size) scheduleDraw(changed); else writeValues();   // only the tracks whose data came in
     } catch (_) { /* next time */ }
   }, LIVE_EVERY_MS);
