@@ -121,3 +121,34 @@ test('durations read like a person says them', () => {
   assert.equal(G.duration(192), '3 m 12 s');
   assert.equal(G.duration(7500), '2 h 05 m');
 });
+
+// ------------------------------------------------------------- THE GAP: a stored NULL is the line's end
+
+test('a stored NULL (the tombstone) ends a clip and starts nothing — no haze, no clip across it', () => {
+  const r = G.runs([[0, 5], [10, 5], [20, G.GAP], [400, 7], [410, 7]]);
+  assert.equal(r.length, 2, 'two clips, nothing for the gap');
+  assert.deepEqual([r[0].value, r[0].from, r[0].to], [5, 0, 20], 'the clip runs up to the gap');
+  assert.equal(r.some((x) => x.haze), false, 'a gap is not a hazed "no answer" clip');
+  assert.deepEqual([r[1].value, r[1].from], [7, 400], 'and starts afresh at the next real reading');
+  assert.equal(G.runAt(r, 200), null, 'inside the gap nothing is read');
+});
+
+test('the line breaks at a gap even when the points are close', () => {
+  const pts = [[0, 1], [1, 2], [2, 3], [3, 4]];
+  assert.deepEqual(G.segments(pts, [1.5]).map((s) => s.length), [2, 2]);
+  assert.deepEqual(G.segments(pts, []).map((s) => s.length), [4]);
+  assert.deepEqual(G.segments(pts, [], 0.5).map((s) => s.length), [1, 1, 1, 1], 'and across silence longer than maxGap');
+  assert.deepEqual(G.segments([], [1]), []);
+});
+
+test('decimation keeps at most the low and high of each pixel column, in time order', () => {
+  const pts = [];
+  for (let i = 0; i < 1000; i++) pts.push([i / 1000, Math.sin(i)]);   // 1000 points in 10 columns
+  const out = G.decimate(pts, (t) => t * 10);
+  assert.ok(out.length <= 20, `${out.length}`);
+  for (let i = 1; i < out.length; i++) assert.ok(out[i][0] >= out[i - 1][0]);
+  const lo = Math.min(...pts.map((p) => p[1])), hi = Math.max(...pts.map((p) => p[1]));
+  assert.equal(Math.min(...out.map((p) => p[1])), lo);
+  assert.equal(Math.max(...out.map((p) => p[1])), hi);
+  assert.deepEqual(G.decimate([[0, 1]], (t) => t), [[0, 1]]);
+});

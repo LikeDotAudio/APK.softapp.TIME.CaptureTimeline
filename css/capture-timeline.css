@@ -130,3 +130,12 @@ button.on { background: var(--accent); color: #111; border-color: var(--accent);
 .track.fk-killed > .row.dev .key::before { content: 'KILLED — not asked, not kept · '; color: var(--kill); font-weight: 700; }
 .fk-said-f { color: var(--focus); }
 .fk-said-k { color: var(--kill); }
+
+/* OFFLINE — a unit the recorder tombstoned: greyed, "offline since …", its dead stretch hatched on the canvas */
+.ov-row.offline .ov-name, .track.offline > .row.dev .name { color: #6a6a6a; font-style: italic; }
+.ov-row.offline .ov-head, .track.offline > .row.dev > .head { border-left-color: #444; }
+.track.offline .row.lane > .head, .track.offline .row.act > .head { opacity: .55; }
+.off { color: #8a8a8a; font-size: 9px; font-style: italic; white-space: nowrap; }
+.ov-row .off { line-height: 18px; margin: 0 4px; flex: none; }
+.ov-row:not(.offline) .off, .track:not(.offline) > .row.dev .off { display: none; }
+.track > .row.dev > .head > .off { position: absolute; right: 22px; bottom: 2px; }

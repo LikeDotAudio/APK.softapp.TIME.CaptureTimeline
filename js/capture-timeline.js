@@ -54,6 +54,19 @@
  * GET /api/os/captures/controls is what its status says it honours): a press is
  * HAZED until the recorder says so. The arithmetic is js/focus-kill.js (`npm test`).
  *
+ * OFFLINE AND THE GAP (owner 2026-11-12: "all of these are offline, it could not
+ * possibly be getting anything … legitimate"; "it can indeed be set to null … so the
+ * graph knows not to read this and graph it"). A unit the recorder tombstoned (its
+ * status `offline`: dead, or unproven for 5 min) reads OFFLINE — greyed, "offline since
+ * …", its dead stretch hatched, no ticks. The one stored NULL the recorder writes when
+ * the gap starts is the line's end: no clip, no point, no line across it.
+ *
+ * LOW-COST GRAPHING (owner 2026-11-12: "low cost graphing"): every draw is batched into
+ * one animation frame and only for what changed — a track redraws when its own proven
+ * data arrives, the clock redraws only on-screen live tracks (never a dead one), lines
+ * are decimated to the pixel width (Gantivity.decimate), an offline unit is not fetched
+ * for again, and everything pauses while the tab is hidden.
+ *
  * Mouse: drag on the ruler zooms into a stretch, double-click it for the whole
  * window; Ctrl/⌘ + wheel zooms around the cursor; Shift + wheel pans.
  */
@@ -97,6 +110,7 @@
     // F / K: what the recorder says it honours, and this page's presses not yet proven
     controls: { focus: new Set(), killed: new Set(), asked: { focus: new Map(), kill: new Map() }, loaded: false },
     flash: new Map(),         // key -> { cursor, pending, lit, asking } the focus light of a focused unit
+    offline: {},              // key -> { since, why } — the recorder's tombstoned units
   };
 
   // ------------------------------------------------------------- small helpers
@@ -170,7 +184,7 @@
     if (!d) {
       // reads: the raw rows behind the Gantivity clips, { since, cover, rows }
       //   (cover = the oldest moment they speak for); runs: leaf -> clips; busy: activity bars
-      d = { key, ticks: [], attention: [], lanes: new Map(), last: 0, reads: null, runs: new Map(), events: [], busy: [] };
+      d = { key, ticks: [], attention: [], lanes: new Map(), last: 0, reads: null, runs: new Map(), events: [], busy: [], gaps: new Map() };
       S.devices.set(key, d);
     }
     return d;
@@ -197,6 +211,7 @@
     }
     const c = summary.recorder && summary.recorder.counts;
     S.counts = c;
+    S.offline = (summary.recorder && summary.recorder.offline) || {};
   }
 
   async function loadSeries() {
@@ -206,7 +221,9 @@
     const from = view.from - span * 0.25;   // a margin either side: a small pan needs no fetch
     const to = view.follow ? null : view.to + span * 0.25;
     const q = (key) => `${API}/peak?device=${encodeURIComponent(key)}&since=${from}${to ? `&until=${to}` : ''}&points=${points}`;
-    const results = await Promise.all([...S.devices.keys()].map((key) => getJson(q(key)).then((b) => [key, b]).catch(() => [key, null])));
+    // an offline unit whose gap began before this window has nothing in it: not fetched
+    const wanted = [...S.devices.keys()].filter((key) => !(S.offline[key] && S.offline[key].since < from));
+    const results = await Promise.all(wanted.map((key) => getJson(q(key)).then((b) => [key, b]).catch(() => [key, null])));
     for (const [key, body] of results) {
       if (!body) continue;
       const d = S.devices.get(key);
@@ -230,6 +247,7 @@
   }
 
   async function loadLive() {
+    const changed = new Set();
     const body = await getJson(`${API}/recording`);
     for (const row of body.devices || []) {
       const d = S.devices.get(row.device);
@@ -239,6 +257,7 @@
       if (!d) continue;
       if (row.ts > d.last) {
         d.last = row.ts;
+        changed.add(d.key);
         if (!d.ticks.length || d.ticks[d.ticks.length - 1] < row.ts) d.ticks.push(row.ts);
       }
       for (const [leaf, r] of Object.entries(rows)) {
@@ -256,6 +275,7 @@
         }
       }
     }
+    return changed;
   }
 
   /* THE RAW READS behind the Gantivity clips (/api/os/captures/reads — the
@@ -266,16 +286,22 @@
      oldest moment the rows speak for: the window start, or — when the limit
      cut them — the first row kept. Before it nothing is claimed. */
   async function loadReads(full) {
-    if (!S.gantivity) return;
+    const changed = new Set();
+    if (!S.gantivity) return changed;
     const since = S.fetched ? S.fetched.from : view.from;
     const ask = (key, from) => getJson(`${API}/reads?device=${encodeURIComponent(key)}&since=${from}&limit=${READS_LIMIT}`)
       .then((b) => b.reads || []).catch(() => null);
     await Promise.all([...S.devices.values()].map(async (d) => {
       const r = d.reads;
       const fresh = full || !r || since < r.since;
+      const off = S.offline[d.key];
+      // an offline unit keeps nothing: once its gap's NULL is in hand, nothing new can come
+      if (!fresh && off && r.rows.length && r.rows[r.rows.length - 1].ts >= off.since) return;
       const from = fresh ? since : (r.rows.length ? r.rows[r.rows.length - 1].ts : r.since);
       const rows = await ask(d.key, from);
       if (!rows) return;
+      if (!fresh && !rows.some((x) => x.ts > (r.rows.length ? r.rows[r.rows.length - 1].ts : -Infinity))) return;   // nothing new: no work
+      changed.add(d.key);
       if (fresh || rows.length >= READS_LIMIT) {   // a new window, or more arrived than one ask holds: start over from these
         d.reads = { since, cover: rows.length >= READS_LIMIT && rows.length ? rows[0].ts : since, rows };
       } else {
@@ -288,6 +314,7 @@
       }
       derive(d);
     }));
+    return changed;
   }
 
   /* The rows into what the Gantivity chart draws: per leaf its readings
@@ -296,9 +323,16 @@
      each setting in it is a reading of its own Nab/… lane. */
   function derive(d) {
     const points = new Map();
+    const gaps = new Map();
     const add = (leaf, ts, stored) => {
       let p = points.get(leaf);
       if (!p) points.set(leaf, (p = []));
+      if (stored === null) {                 // the store's NULL: the tombstone's gap, not a reading
+        p.push([ts, G.GAP]);
+        if (!gaps.has(leaf)) gaps.set(leaf, []);
+        gaps.get(leaf).push(ts);
+        return;
+      }
       p.push([ts, G.valueOf(stored).value]);
     };
     const events = [];
@@ -315,6 +349,7 @@
       add(row.leaf, row.ts, row.value);
     }
     d.runs = new Map([...points].map(([leaf, p]) => [leaf, G.runs(p)]));
+    d.gaps = gaps;
     d.events = events;
     d.busy = G.activity(events);
   }
@@ -362,7 +397,7 @@
             <input class="name${named ? '' : ' auto'}" data-field="name" value="${esc(nameOf(d))}" title="What you call this device — saved, timestamped">
             <button class="solo${S.solo.has(d.key) ? ' on' : ''}" title="Solo: show only soloed tracks">S</button>
           </div>${fkButtons()}
-          <div class="key">${esc(d.key)} · ${lanes.length} lanes</div><span class="said"></span>
+          <div class="key">${esc(d.key)} · ${lanes.length} lanes</div><span class="off"></span><span class="said"></span>
         </div><canvas data-kind="ticks"></canvas></div>
         ${S.gantivity ? `<div class="row act"><div class="head">
             <div class="line1"><span class="act-name" title="When the unit was being asked or answering: every exchange the recorder heard (Write / Read / Reply) a tick, exchanges closer than ${G.ACTIVITY_GAP_S} s one busy bar, an error red; the gaps are the unit idle">Activity</span><span class="value"></span></div>
@@ -392,7 +427,7 @@
     if (sig === ovSignature) return;
     ovSignature = sig;
     ovEl.innerHTML = shown.length ? shown.map((d) => `<div class="ov-row" data-device="${esc(d.key)}" style="--tone:${toneOf(d.key)}">
-        <div class="ov-head"><span class="ov-name" title="${esc(d.key)} — click: its track">${esc(nameOf(d))}</span>${fkButtons()}</div><canvas></canvas></div>`).join('')
+        <div class="ov-head"><span class="ov-name" title="${esc(d.key)} — click: its track">${esc(nameOf(d))}</span><span class="off"></span>${fkButtons()}</div><canvas></canvas></div>`).join('')
       : `<div class="empty">${S.devices.size ? 'Nothing matches.' : 'Nothing captured in this window yet.'}</div>`;
   }
   function drawOverview() {
@@ -406,7 +441,8 @@
       g.fillStyle = 'rgba(255,255,255,.02)'; g.fillRect(0, 1, w, h - 2);
       grid(g, w, h);
       g.fillStyle = toneOf(d.key);
-      for (const t of d.ticks) { if (t < view.from || t > view.to) continue; g.fillRect(X(t, w), 3, 2, h - 6); }
+      tickMarks(g, d.ticks, w, 3, h - 6);
+      deadZone(g, w, h, d.key, false);
       if (parked) { g.fillStyle = '#fff'; g.fillRect(X(S.park.ts, w) - 1, 1, 3, h - 2); }
       g.fillStyle = '#e5484d';
       for (const a of d.attention) {
@@ -487,6 +523,7 @@
       let value, cls = '';
       const at = S.scrub != null ? S.scrub : S.park ? S.park.ts : null;
       if (at != null) { value = valueAt(lane, at, d); cls = 'scrub'; }
+      else if (S.offline[d.key]) { el.className = 'value stale'; el.textContent = 'offline'; el.title = S.offline[d.key].why; return; }
       else {
         const live = S.live[d.key];
         const r = live && live.rows[lane.leaf];
@@ -577,11 +614,39 @@
     return view.to - k * Math.expm1((1 - f) * Math.log1p((view.to - view.from) / k));
   };
 
+  /* One mark per pixel column at most: a rig a second for an hour is 3600 ticks, the lane a few hundred px. */
+  function tickMarks(g, ticks, w, y, th) {
+    let col = -1;
+    for (const t of ticks) {
+      if (t < view.from || t > view.to) continue;
+      const x = Math.floor(X(t, w));
+      if (x === col) continue;
+      col = x;
+      g.fillRect(x, y, 2, th);
+    }
+  }
+  /* OFFLINE: the stretch since the recorder tombstoned the unit, hatched — nothing is read there. */
+  function deadZone(g, w, h, key, label) {
+    const off = S.offline[key];
+    if (!off || off.since > view.to) return;
+    const x0 = Math.max(0, X(Math.max(off.since, view.from), w));
+    g.save();
+    g.fillStyle = 'rgba(0,0,0,.35)'; g.fillRect(x0, 0, w - x0, h);
+    g.fillStyle = hatch(g); g.fillRect(x0, 0, w - x0, h);
+    g.fillStyle = 'rgba(229,72,77,.6)'; g.fillRect(x0, 0, 1, h);
+    if (label && w - x0 > 90) {
+      g.fillStyle = '#999'; g.font = 'italic 10px ui-monospace, monospace'; g.textBaseline = 'middle';
+      g.fillText(`offline since ${stamp(off.since)}`, x0 + 5, h / 2);
+    }
+    g.restore();
+  }
+
   function drawTicks(canvas, d) {
     const [g, w, h] = sized(canvas);
     grid(g, w, h);
     g.fillStyle = getComputedStyle(canvas.closest('.track')).getPropertyValue('--tone') || '#f4902c';
-    for (const t of d.ticks) { if (t < view.from || t > view.to) continue; g.fillRect(X(t, w), 5, 2, h - 10); }
+    tickMarks(g, d.ticks, w, 5, h - 10);
+    deadZone(g, w, h, d.key, true);
     g.fillStyle = '#e5484d';
     for (const a of d.attention) {
       if (a.ts < view.from || a.ts > view.to) continue;
@@ -615,9 +680,8 @@
       const x0 = X(b[0], w), x1 = Math.max(x0 + 1, X(b[0] + lane.bucket, w));
       g.fillRect(x0, Y(b[3]), x1 - x0, Math.max(1, Y(b[2]) - Y(b[3])));
     }
-    // mean line, broken where nothing was recorded
+    // mean line, broken where nothing was recorded — and at every gap (the store's NULL)
     g.strokeStyle = tone; g.lineWidth = 1.5; g.beginPath();
-    let prev = null;
     const points = inView.filter((b) => Math.abs(b[1]) < OVERLOAD).map((b) => [b[0] + lane.bucket / 2, b[1]])
       .concat(live.filter((p) => Math.abs(p[1]) < OVERLOAD));
     points.sort((a, b) => a[0] - b[0]);
@@ -626,10 +690,10 @@
     const spacing = points.slice(1).map((p, i) => p[0] - points[i][0]).sort((a, b) => a - b);
     const usual = spacing.length ? spacing[spacing.length >> 1] : 0;
     const gap = Math.max(lane.bucket * 2.5, usual * 3, 30);
-    for (const [t, v] of points) {
-      const x = X(t, w), y = Y(v);
-      if (prev == null || t - prev > gap) g.moveTo(x, y); else g.lineTo(x, y);
-      prev = t;
+    const gaps = lane.changes.filter((c) => c[1] == null).map((c) => c[0]).concat(d && d.gaps.get(lane.leaf) || []);
+    const xOf = (t) => X(t, w);
+    for (const seg of G.segments(points, gaps, gap)) {
+      G.decimate(seg, xOf).forEach(([t, v], i) => { const x = X(t, w), y = Y(v); if (i) g.lineTo(x, y); else g.moveTo(x, y); });
     }
     g.stroke();
     // and every point it has, so a lone reading is still seen
@@ -637,6 +701,7 @@
       g.fillStyle = tone;
       for (const [t, v] of points) g.fillRect(X(t, w) - 1.5, Y(v) - 1.5, 3, 3);
     }
+    if (d) deadZone(g, w, h, d.key, false);
     // its scale, quietly at the right
     if (h > 30) {
       g.fillStyle = '#777'; g.font = '9px ui-monospace, monospace'; g.textAlign = 'right';
@@ -656,6 +721,7 @@
     const c = lane.changes;
     g.font = '10px ui-monospace, monospace'; g.textBaseline = 'middle';
     for (let i = 0; i < c.length; i++) {
+      if (c[i][1] == null) continue;          // the gap: nothing drawn
       const t0 = c[i][0];
       const t1 = i + 1 < c.length ? c[i + 1][0] : Math.max(lane.lastTs, view.follow ? now() : 0);
       if (t1 < view.from || t0 > view.to) continue;
@@ -672,15 +738,41 @@
         g.restore();
       }
     }
+    if (d) deadZone(g, w, h, d.key, false);
   }
 
-  function draw() {
+  /* LOW COST: draws are batched into one animation frame. `keys`: only these tracks
+     (their own data arrived), null = every one; `clock`: the time axis moved — only
+     on-screen tracks that are not offline. Hidden tab: nothing. */
+  let frame = null, frameKeys = new Set(), frameAll = false, frameClock = true;
+  function scheduleDraw(keys, clock) {
+    if (keys) for (const k of keys) frameKeys.add(k); else frameAll = true;
+    frameClock = frameClock && !!clock;
+    if (frame != null || document.hidden) return;
+    frame = requestAnimationFrame(() => {
+      frame = null;
+      const all = frameAll, only = frameKeys, onClock = frameClock;
+      frameKeys = new Set(); frameAll = false; frameClock = true;
+      if (all || only.size) draw(all ? null : only, onClock);
+    });
+  }
+  function onScreen(el) {
+    const top = tracksEl.scrollTop, bottom = top + tracksEl.clientHeight;
+    const y = el.offsetTop - tracksEl.offsetTop;
+    return y + el.offsetHeight >= top && y <= bottom;
+  }
+
+  function draw(only, clock) {
     drawRuler();
     drawOverview();
     tracksEl.querySelectorAll('.track').forEach((trackEl) => {
       const d = S.devices.get(trackEl.dataset.device);
       if (!d) return;
       paintControls(trackEl, d.key);
+      if (only && !only.has(d.key)) return;
+      if (!onScreen(trackEl)) { trackEl.dataset.stale = '1'; return; }     // drawn when scrolled to
+      if (clock && S.offline[d.key] && !trackEl.dataset.stale) return;     // dead: the clock changes nothing worth a frame
+      delete trackEl.dataset.stale;
       const tone = getComputedStyle(trackEl).getPropertyValue('--tone').trim() || '#f4902c';
       drawTicks(trackEl.querySelector('canvas[data-kind=ticks]'), d);
       if (S.folded.has(d.key)) return;
@@ -694,6 +786,7 @@
     tracksEl.querySelectorAll('.row.act > canvas').forEach((canvas) => {
       const trackEl = canvas.closest('.track');
       const d = S.devices.get(trackEl.dataset.device);
+      if (!d || (only && !only.has(d.key)) || trackEl.dataset.stale || (clock && S.offline[d.key])) return;
       if (d) drawActivity(canvas, d, getComputedStyle(trackEl).getPropertyValue('--tone').trim() || '#f4902c');
     });
     writeValues();
@@ -799,14 +892,19 @@
         g.restore();
       }
     }
+    const cols = new Set();
     for (const e of d.events) {
       if (e.ts < view.from || e.ts > view.to) continue;
       const x = X(e.ts, w);
       if (x < left) continue;
+      const col = `${Math.floor(x)}${e.kind}`;
+      if (cols.has(col)) continue;      // one tick per pixel column and kind
+      cols.add(col);
       if (e.kind === 'error') { g.fillStyle = '#e5484d'; g.fillRect(x - 0.75, 0, 1.5, h); }
       else if (e.kind === 'ask') { g.fillStyle = tone; g.fillRect(x - 0.5, h * 0.2, 1, h * 0.6); }
       else { g.fillStyle = 'rgba(220,220,220,.45)'; g.fillRect(x - 0.5, h * 0.35, 1, h * 0.3); }
     }
+    deadZone(g, w, h, d.key, false);
   }
 
   /* Hover: the clip or busy bar under the pointer says what it was — value,
@@ -991,16 +1089,21 @@
   }
 
   setInterval(() => {
+    if (document.hidden) return;                     // paused while nobody can see it
     $('clock').textContent = new Date().toLocaleTimeString();
-    if (view.follow) { view.to = now(); view.from = view.to - view.span; draw(); }
+    if (view.follow) { view.to = now(); view.from = view.to - view.span; scheduleDraw(null, true); }
   }, 1000);
   setInterval(async () => {
+    if (document.hidden) return;
     try {
-      await Promise.all([loadLive(), view.follow ? loadReads(false) : null, loadControls().catch(() => {})]);   // LIVE: the clips grow with the newest reads
-      if (view.follow) draw(); else writeValues();
+      const [live, reads] = await Promise.all([loadLive(), view.follow ? loadReads(false) : new Set(), loadControls().catch(() => {})]);   // LIVE: the clips grow with the newest reads
+      const changed = new Set([...live, ...reads]);
+      if (view.follow && changed.size) scheduleDraw(changed); else writeValues();   // only the tracks whose data came in
     } catch (_) { /* next time */ }
   }, LIVE_EVERY_MS);
-  setInterval(() => refresh(view.follow), SERIES_EVERY_MS);
+  setInterval(() => { if (!document.hidden) refresh(view.follow); }, SERIES_EVERY_MS);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(true); });
+  tracksEl.addEventListener('scroll', () => scheduleDraw(null), { passive: true });
 
   // ------------------------------------------------------------- F (FOCUS) and K (KILL)
   function fkButtons() {
@@ -1033,6 +1136,13 @@
     const killed = k === 'on';
     rowEl.classList.toggle('fk-focus', f === 'on' && !killed);
     rowEl.classList.toggle('fk-killed', killed);
+    const off = S.offline[key];
+    rowEl.classList.toggle('offline', !!off);
+    const said = off ? `offline since ${new Date(off.since * 1000).toLocaleString()} — ${off.why}: nothing is read or kept until it answers` : '';
+    rowEl.querySelectorAll(':scope > .row.dev > .head > .off, :scope > .ov-head > .off').forEach((el) => {
+      if (el.textContent !== (off ? `offline since ${stamp(off.since)}` : '')) el.textContent = off ? `offline since ${stamp(off.since)}` : '';
+      el.title = said;
+    });
     const fl = S.flash.get(key);
     rowEl.querySelectorAll(':scope > .head [data-fk], :scope > .row.dev > .head [data-fk], :scope > .ov-head [data-fk]').forEach((b) => {
       const st = b.dataset.fk === 'focus' ? f : k;
@@ -1287,7 +1397,7 @@
     clearTimeout(typing);
     typing = setTimeout(() => { S.match = e.target.value; build(); buildOverview(); draw(); status(); }, 200);
   });
-  new ResizeObserver(() => draw()).observe(tracksEl);
+  new ResizeObserver(() => scheduleDraw(null)).observe(tracksEl);
 
   // ------------------------------------------------------------- start
   const params = new URLSearchParams(location.search);

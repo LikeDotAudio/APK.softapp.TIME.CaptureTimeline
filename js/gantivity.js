@@ -40,6 +40,15 @@
   const RUN_GAP_FACTOR = 3;
   const RUN_GAP_MIN_S = 30;
 
+  /* THE GAP (owner 2026-11-12: "it can indeed be set to null … so the graph knows not
+     to read this and graph it"). The recorder writes ONE stored NULL per value when a
+     unit is tombstoned (dead, or unproven for 5 min): the explicit "no data". It is not
+     a reading that said nothing (that is haze); it is the line's end. A run stops at
+     it, nothing is drawn across it, and the next real reading starts afresh. In a
+     series it is GAP; `null` from the store (never the string "null") becomes it. */
+  const GAP = Object.freeze({ gap: true });
+  const isGap = (v) => v === GAP;
+
   /* Exchanges closer than this merge into one busy bar on the activity lane. */
   const ACTIVITY_GAP_S = 5;
 
@@ -116,6 +125,11 @@
     const out = [];
     let run = null;
     for (const [ts, raw] of pts) {
+      if (isGap(raw)) {                                 // the gap: the clip ends here, nothing after it
+        if (run && ts - run.last <= gap) run.to = ts;
+        run = null;
+        continue;
+      }
       const value = isNull(raw) ? null : raw;
       const haze = value == null;
       const continues = run && ts - run.last <= gap
@@ -125,6 +139,41 @@
       run = { from: ts, to: ts, last: ts, value, count: 1, haze };
       out.push(run);
     }
+    return out;
+  }
+
+  /* A line's SEGMENTS: points [[ts, v], …] (oldest first) cut wherever a gap
+     timestamp falls between two of them, or where two are further apart than
+     `maxGap` seconds. Nothing is ever drawn across a gap. */
+  function segments(points, gaps = [], maxGap = Infinity) {
+    const g = gaps.slice().sort((a, b) => a - b);
+    const out = [];
+    let seg = null, gi = 0, prev = null;
+    for (const p of points) {
+      let cut = prev == null || p[0] - prev > maxGap;
+      while (gi < g.length && g[gi] <= p[0]) { if (prev != null && g[gi] >= prev) cut = true; gi += 1; }
+      if (cut || !seg) { seg = []; out.push(seg); }
+      seg.push(p);
+      prev = p[0];
+    }
+    return out;
+  }
+
+  /* DECIMATE to the pixel width: of the points falling in one pixel column keep at most
+     its lowest and highest, in time order — what the eye can see of that column, so a
+     drawing costs the width, not the count (the compressed log-time past above all).
+     xOf maps ts to a pixel. */
+  function decimate(points, xOf) {
+    const out = [];
+    let col = null, lo = null, hi = null;
+    const flush = () => { if (lo) { if (lo === hi) out.push(lo); else out.push(lo[0] <= hi[0] ? lo : hi, lo[0] <= hi[0] ? hi : lo); } };
+    for (const p of points) {
+      const c = Math.floor(xOf(p[0]));
+      if (c !== col) { flush(); col = c; lo = hi = p; continue; }
+      if (p[1] < lo[1]) lo = p;
+      if (p[1] > hi[1]) hi = p;
+    }
+    flush();
     return out;
   }
 
@@ -185,8 +234,8 @@
   }
 
   const G = {
-    RUN_TOLERANCE, RUN_GAP_FACTOR, RUN_GAP_MIN_S, ACTIVITY_GAP_S,
-    valueOf, isNull, same, usualSpacing, runs, runAt, exchangeOf, activity, duration,
+    RUN_TOLERANCE, RUN_GAP_FACTOR, RUN_GAP_MIN_S, ACTIVITY_GAP_S, GAP,
+    valueOf, isNull, isGap, same, usualSpacing, runs, runAt, segments, decimate, exchangeOf, activity, duration,
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = G;
   else root.Gantivity = G;
