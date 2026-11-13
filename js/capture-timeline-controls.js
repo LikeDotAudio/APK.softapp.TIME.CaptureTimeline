@@ -13,7 +13,7 @@
 window.CaptureTimelineControls = function (c) {
   'use strict';
   const {
-    $, API, FK, FLASH_MS, FLASH_POLL_MS, S, esc, getJson, stamp, status,
+    $, API, FK, FLASH_MS, FLASH_POLL_MS, S, esc, getJson, scheduleDraw, stamp, status,
   } = c;
 
   const nowS = () => Date.now() / 1000;
@@ -23,8 +23,8 @@ window.CaptureTimelineControls = function (c) {
   }
   const FK_TITLE = {
     focus: {
-      off: 'FOCUS: the recorder reads this unit as fast as the bench allows — back to back, one exchange in flight — and this light flashes per answer',
-      on: 'FOCUSED: read back to back; the light flashes once per answer · press to put it back on its own cadence',
+      off: 'FOCUS: the track grows 4× and the recorder reads this unit 4× as often (one exchange in flight) — drag the sash at its foot for any 1–10×, 10× back to back; this light flashes per answer',
+      on: 'FOCUSED: read as many times as often as the track is tall; the light flashes once per answer · press to put it back on its own cadence and height',
       'asking-on': 'asked the recorder to focus — hazed until it says so', 'asking-off': 'asked the recorder to let go of the focus — hazed until it says so',
       refused: 'the recorder never said it focused this unit — is Agent-CAPTURE_RECORDER up? Press to ask again',
     },
@@ -35,8 +35,24 @@ window.CaptureTimelineControls = function (c) {
       refused: 'the recorder never said it honoured this — is Agent-CAPTURE_RECORDER up? Press to ask again',
     },
   };
+  /* THE TRACK'S THICKNESS (js/focus-kill.js): drawn at the scale shown; a change redraws it. */
+  function thickness(key) {
+    const drag = S.controls.drag && S.controls.drag.key === key ? S.controls.drag.scale : null;
+    return FK.shownScale(drag, S.controls.askedScale.get(key) || null, focusing(key), S.controls.scale.get(key), nowS());
+  }
+  function paintThickness(trackEl, key) {
+    const x = thickness(key);
+    if (trackEl.style.getPropertyValue('--scale') === String(x)) return;
+    trackEl.style.setProperty('--scale', String(x));
+    trackEl.classList.toggle('thick', x > 1);
+    const sash = trackEl.querySelector(':scope > .sash');
+    if (sash) sash.dataset.scale = x > 1 ? `${x}×` : '';
+    scheduleDraw(new Set([key]));
+  }
+
   /* Classes on one row (a Timelines row or a track) and its two buttons. */
   function paintControls(rowEl, key) {
+    if (rowEl.classList.contains('track')) paintThickness(rowEl, key);
     const f = fkState(key, 'focus'), k = fkState(key, 'kill');
     const killed = k === 'on';
     rowEl.classList.toggle('fk-focus', f === 'on' && !killed);
@@ -70,7 +86,12 @@ window.CaptureTimelineControls = function (c) {
     const body = await getJson(`${API}/controls`);
     S.controls.focus = new Set(body.focus || []);
     S.controls.killed = new Set(body.killed || []);
+    S.controls.scale = new Map(Object.entries(body.focus_scale || {}).map(([k, v]) => [k, Number(v)]));
     S.controls.loaded = true;
+    for (const [key, a] of [...S.controls.askedScale]) {
+      if (FK.scaleProven(a, focusing(key), S.controls.scale.get(key))) S.controls.askedScale.delete(key);
+      else if (nowS() - a.at > FK.ASK_TIMEOUT_S) S.controls.askedScale.delete(key);
+    }
     let waiting = false;
     for (const which of ['focus', 'kill']) {
       const set = which === 'focus' ? S.controls.focus : S.controls.killed;
@@ -88,15 +109,19 @@ window.CaptureTimelineControls = function (c) {
   }
   const focusing = (key) => S.controls.focus.has(key) && !S.controls.killed.has(key);
 
-  async function press(key, which) {
-    const on = FK.nextOn(fkState(key, which));
+  /* A press of F or K. F on asks for F_SCALE (or `scale`, from the sash); F off puts the height back. */
+  async function press(key, which, scale) {
+    const on = scale != null ? scale > 1 : FK.nextOn(fkState(key, which));
     S.controls.asked[which].set(key, { on, at: nowS() });
+    const x = which === 'focus' ? (on ? scale || FK.F_SCALE : 1) : null;
+    if (x != null) S.controls.askedScale.set(key, { scale: x, at: nowS() });
     paintAll();
     try {
       await getJson(`${API}/${which}`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ device: key, on, by: 'capture-timeline' }) });
+        body: JSON.stringify({ device: key, on, by: 'capture-timeline', ...(x != null && on ? { scale: x } : {}) }) });
     } catch (err) {
       S.controls.asked[which].delete(key);
+      S.controls.askedScale.delete(key);
       $('status').innerHTML = `<span class="flag">${which === 'focus' ? 'FOCUS' : 'KILL'} not sent — ${esc(err.message)}</span>`;
       paintAll();
       return;
@@ -131,7 +156,16 @@ window.CaptureTimelineControls = function (c) {
     }
   }, FLASH_MS);
 
+  /* The sash let go at `scale`: focused at it, or — back at normal height — the focus let go. */
+  function askScale(key, scale) {
+    if (scale > 1) return press(key, 'focus', scale);
+    const st = fkState(key, 'focus');
+    if (st === 'on' || st === 'asking-on') return press(key, 'focus', 1);
+    paintAll();
+    return null;
+  }
+
   return {
-    loadControls, paintControls, press,
+    askScale, loadControls, paintControls, press, thickness,
   };
 };

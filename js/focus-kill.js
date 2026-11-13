@@ -19,6 +19,15 @@
  * Reading/RoundRobin/…, NAB ALL's Nab, a Reply) — never for a Write: a send
  * proves nothing.
  *
+ * THE TRACK'S THICKNESS (owner 2026-11-12: "the F button makes the height of
+ * the track 4x in size and increases the frequency of the poll of that device
+ * by the scale of the track … when a track is normal height a sash should then
+ * focus it"). A track's reading lanes are `scale` times their normal height;
+ * the FOCUS press carries that scale and the recorder reads the unit that many
+ * times as often (read_active_every_s / scale), 10× being back to back. F is
+ * 4×; dragging the sash at a track's foot sets any 1..10; dragged back to its
+ * normal height (under SNAP_BELOW) the focus is let go.
+ *
  * Pure functions only, so `npm test` (test/focus-kill.test.js) proves them.
  * Loaded as a plain script (window.FocusKill) and as a CommonJS module for node.
  */
@@ -77,7 +86,40 @@
     return !(state === 'on' || state === 'asking-on');
   }
 
-  const FK = { MAX_PENDING_FLASHES, ASK_TIMEOUT_S, isAnswer, answered, queue, stateOf, nextOn };
+  /* F's own thickness, the sash's ceiling (back to back), and how close to normal a drag snaps to it. */
+  const F_SCALE = 4;
+  const MAX_SCALE = 10;
+  const SNAP_BELOW = 1.15;
+
+  /** A sash dragged `dy` px from a track `startPx` tall at `startScale`: its new scale, 1..MAX_SCALE in quarters. */
+  function dragScale(startScale, startPx, dy) {
+    const px = Math.max(1, startPx);
+    const x = Math.min(MAX_SCALE, Math.max(1, startScale * (px + dy) / px));
+    return x < SNAP_BELOW ? 1 : Math.round(x * 4) / 4;
+  }
+
+  /**
+   * The thickness a track is drawn at: a sash in the hand first; then a scale this
+   * page asked for and the recorder has not said yet ({scale, at}, until
+   * ASK_TIMEOUT_S); then the recorder's honoured scale of a focused unit (none said:
+   * MAX_SCALE, back to back); unfocused, 1.
+   */
+  function shownScale(dragging, asked, focused, honoured, now) {
+    if (dragging != null) return dragging;
+    if (asked && now - asked.at <= ASK_TIMEOUT_S) return asked.scale;
+    if (!focused) return 1;
+    return Number.isFinite(honoured) ? honoured : MAX_SCALE;
+  }
+
+  /** Whether the recorder's word proves an asked scale: focused at it, or let go when 1 was asked. */
+  function scaleProven(asked, focused, honoured) {
+    if (!asked) return true;
+    if (asked.scale <= 1) return !focused;
+    return focused && Math.abs((Number.isFinite(honoured) ? honoured : MAX_SCALE) - asked.scale) < 0.01;
+  }
+
+  const FK = { MAX_PENDING_FLASHES, ASK_TIMEOUT_S, F_SCALE, MAX_SCALE, SNAP_BELOW, isAnswer, answered, queue, stateOf, nextOn,
+    dragScale, shownScale, scaleProven };
   if (typeof module !== 'undefined' && module.exports) module.exports = FK;
   else root.FocusKill = FK;
 })(typeof window !== 'undefined' ? window : this);

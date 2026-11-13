@@ -54,6 +54,7 @@ window.CaptureTimelineLanes = function (c) {
             <div class="leaf">${esc(l.leaf)}</div><div class="rep"></div><span class="said"></span>
           </div><canvas data-kind="${l.kind}"></canvas></div>`;
         }).join('')}
+        <div class="sash" title="Drag: the track taller, and the unit read that many times as often (F is 4×, 10× back to back) · back to normal height or double-click: let the focus go"></div>
       </div>`;
     }).join('');
     if (paintRepeats) paintRepeats();   // the recorder's word on repeating / muted readings, at once

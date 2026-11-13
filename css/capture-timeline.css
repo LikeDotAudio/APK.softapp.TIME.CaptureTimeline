@@ -72,7 +72,7 @@ select#smooth.on { border-color: var(--accent); color: var(--accent); font-weigh
 .track.folded .row.lane { display: none; }
 
 .row.lane > .head { border-left: 4px solid color-mix(in srgb, var(--tone) 45%, transparent); padding-left: 16px; }
-.row.lane.reading > canvas { height: 46px; }
+.row.lane.reading > canvas { height: calc(46px * var(--scale, 1)); }
 .row.lane.setting > canvas { height: 22px; }
 .row.lane.setting > .head { padding-top: 1px; padding-bottom: 1px; }
 .row.lane + .row.lane > canvas { border-top: 1px solid #1f1f1f; }
@@ -158,3 +158,11 @@ select#smooth.on { border-color: var(--accent); color: var(--accent); font-weigh
 .ov-row .off { line-height: 18px; margin: 0 4px; flex: none; }
 .ov-row:not(.offline) .off, .track:not(.offline) > .row.dev .off { display: none; }
 .track > .row.dev > .head > .off { position: absolute; right: 22px; bottom: 2px; }
+
+/* THE SASH: a track's foot — drag for thickness (= how often the unit is read), double-click for normal */
+.track { position: relative; }
+.sash { height: 5px; margin-top: -3px; position: relative; z-index: 2; cursor: ns-resize; touch-action: none; }
+.sash:hover, .sash.dragging { background: color-mix(in srgb, var(--focus) 45%, transparent); }
+.track.folded .sash { display: none; }
+.sash[data-scale]:not([data-scale=""])::after { content: attr(data-scale); position: absolute; right: 6px; top: -13px;
+  font: 700 9px/12px ui-monospace, monospace; color: var(--focus); padding: 0 4px; background: var(--panel); border-radius: 3px; pointer-events: none; }

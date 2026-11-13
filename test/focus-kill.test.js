@@ -56,3 +56,29 @@ test('a press asks for the opposite of what the button shows', () => {
   assert.equal(FK.nextOn('asking-on'), false);
   assert.equal(FK.nextOn('asking-off'), true);
 });
+
+// ------------------------------------------------------------- the track's thickness
+
+test('the sash: a drag scales the track, quarters, 1..10, and near normal snaps back to 1', () => {
+  assert.equal(FK.dragScale(1, 46, 138), 4, '46 px dragged 138 px down: 4×');
+  assert.equal(FK.dragScale(4, 184, -92), 2);
+  assert.equal(FK.dragScale(1, 46, 5), 1, 'a nudge is still normal: no focus');
+  assert.equal(FK.dragScale(4, 184, 5000), FK.MAX_SCALE);
+  assert.equal(FK.dragScale(4, 184, -5000), 1);
+  assert.equal(FK.dragScale(1, 46, 20), 1.5);
+});
+
+test('the shown thickness: the hand, then the unproven ask, then the recorder\'s word', () => {
+  assert.equal(FK.shownScale(3, { scale: 6, at: 0 }, true, 4, 1), 3);
+  assert.equal(FK.shownScale(null, { scale: 6, at: 0 }, true, 4, 1), 6);
+  assert.equal(FK.shownScale(null, { scale: 6, at: 0 }, true, 4, 100), 4, 'an old ask: what the recorder honours');
+  assert.equal(FK.shownScale(null, null, false, 4, 1), 1);
+  assert.equal(FK.shownScale(null, null, true, undefined, 1), FK.MAX_SCALE, 'focused with no scale said: back to back');
+});
+
+test('an asked scale is proven by the recorder honouring it, or 1 by the focus let go', () => {
+  assert.equal(FK.scaleProven({ scale: 4 }, true, 4), true);
+  assert.equal(FK.scaleProven({ scale: 4 }, true, 10), false);
+  assert.equal(FK.scaleProven({ scale: 1 }, false, undefined), true);
+  assert.equal(FK.scaleProven({ scale: 1 }, true, 4), false);
+});

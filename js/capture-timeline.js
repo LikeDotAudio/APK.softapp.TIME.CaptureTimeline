@@ -115,7 +115,9 @@
     scrub: null,
     park: null,               // { device, ts } the rig the playhead is parked on
     // F / K: what the recorder says it honours, and this page's presses not yet proven
-    controls: { focus: new Set(), killed: new Set(), asked: { focus: new Map(), kill: new Map() }, loaded: false },
+    controls: { focus: new Set(), killed: new Set(), asked: { focus: new Map(), kill: new Map() }, loaded: false,
+                // the track's thickness: what the recorder honours, this page's unproven asks, a sash in the hand
+                scale: new Map(), askedScale: new Map(), drag: null },
     flash: new Map(),         // key -> { cursor, pending, lit, asking } the focus light of a focused unit
     offline: {},              // key -> { since, why } — the recorder's tombstoned units
     sessions: null,           // { sessions: [{from, to, open, unproven, why}], said, running } — when RECORD was on
@@ -518,9 +520,43 @@
   }
   // capture-timeline-controls.js — see its header.
   const {
-    loadControls, paintControls, press,
+    askScale, loadControls, paintControls, press, thickness,
   } = window.CaptureTimelineControls({
-    $, API, FK, FLASH_MS, FLASH_POLL_MS, S, esc, getJson, stamp, status,
+    $, API, FK, FLASH_MS, FLASH_POLL_MS, S, esc, getJson, scheduleDraw, stamp, status,
+  });
+
+  /* THE SASH at a track's foot: drag it to make the track taller and the unit read that
+     many times as often (js/focus-kill.js); back to its normal height lets the focus go.
+     Double-click: normal height. */
+  tracksEl.addEventListener('pointerdown', (e) => {
+    const sash = e.target.closest('.sash');
+    if (!sash || e.button !== 0) return;
+    const trackEl = sash.closest('.track'), key = trackEl.dataset.device;
+    const lanes = [...trackEl.querySelectorAll(':scope > .row.lane.reading > canvas')];
+    const startScale = thickness(key);
+    const startPx = lanes.length ? lanes.reduce((n, c) => n + c.clientHeight, 0) : 46 * startScale;
+    const y0 = e.clientY;
+    e.preventDefault();
+    sash.setPointerCapture(e.pointerId);
+    sash.classList.add('dragging');
+    S.controls.drag = { key, scale: startScale };
+    const move = (ev) => { S.controls.drag = { key, scale: FK.dragScale(startScale, startPx, ev.clientY - y0) }; paintControls(trackEl, key); };
+    const up = () => {
+      sash.removeEventListener('pointermove', move);
+      sash.removeEventListener('pointerup', up);
+      sash.removeEventListener('pointercancel', up);
+      sash.classList.remove('dragging');
+      const x = S.controls.drag ? S.controls.drag.scale : startScale;
+      S.controls.drag = null;
+      if (x !== startScale) askScale(key, x); else paintControls(trackEl, key);
+    };
+    sash.addEventListener('pointermove', move);
+    sash.addEventListener('pointerup', up);
+    sash.addEventListener('pointercancel', up);
+  });
+  tracksEl.addEventListener('dblclick', (e) => {
+    const sash = e.target.closest('.sash');
+    if (sash) askScale(sash.closest('.track').dataset.device, 1);
   });
 
   // capture-timeline-save.js — see its header.
