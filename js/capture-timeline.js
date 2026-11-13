@@ -789,5 +789,6 @@
     S.park = { device: params.get('device'), ts: atTs };
     if (now() - atTs > span * 0.9) { view.follow = false; view.to = atTs + span / 2; view.from = view.to - span; $('follow').classList.remove('on'); }
   }
+  window.CaptureTimelineState = { S, view, fmt };   // read by js/lane-stats.js (avg · 10 s min / max)
   refresh(true);
 })();

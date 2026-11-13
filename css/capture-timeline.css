@@ -186,3 +186,7 @@ select#smooth.on { border-color: var(--accent); color: var(--accent); font-weigh
             color: var(--dim); border-radius: 3px; cursor: pointer; }
 .open-dev:hover { color: var(--ink); border-color: var(--tone); }
 .ov-row .open-dev { align-self: center; font-size: 9px; line-height: 12px; margin-left: 3px; }
+
+/* LANE STATS under a reading's value: its lifetime average and its last 10 s min / max (js/lane-stats.js) */
+.lane .stats { display: flex; justify-content: flex-end; gap: 8px; font: 9px/12px ui-monospace, Menlo, Consolas, monospace; color: var(--dim); white-space: nowrap; overflow: hidden; }
+.lane .stats .avg { color: color-mix(in srgb, var(--tone) 70%, var(--ink)); }
