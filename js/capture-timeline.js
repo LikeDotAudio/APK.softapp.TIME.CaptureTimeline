@@ -89,6 +89,7 @@
   const NO_PREFIX = /^(°|%|dB|ppm|bool)/i;
   const G = window.Gantivity;            // js/gantivity.js — runs, haze, activity
   const FK = window.FocusKill;           // js/focus-kill.js — F / K states, the focus light
+  const TT = window.TraceTrack;          // js/trace-track.js — a scope's snapshots, to scale at their trigger instants
   const FLASH_POLL_MS = 400;             // a focused unit's newest answers, this often
   const FLASH_MS = 90;                   // one flash of the focus light: this long on, this long off
   /* The newest raw reads fetched per device for the Gantivity clips (the
@@ -196,7 +197,9 @@
     if (!d) {
       // reads: the raw rows behind the Gantivity clips, { since, cover, rows }
       //   (cover = the oldest moment they speak for); runs: leaf -> clips; busy: activity bars
-      d = { key, ticks: [], attention: [], lanes: new Map(), last: 0, reads: null, runs: new Map(), events: [], busy: [], gaps: new Map() };
+      d = { key, ticks: [], attention: [], lanes: new Map(), last: 0, reads: null, runs: new Map(), events: [], busy: [], gaps: new Map(),
+        // the TRACE track (js/trace-track.js): channels seen, snapshots [{ts, traces}], how far back they were asked
+        traceLeaves: new Set(), traces: [], traceCover: null, traceCut: null };
       S.devices.set(key, d);
     }
     return d;
@@ -222,6 +225,9 @@
         }
         return whole || aliasOf(d, l.leaf).toLowerCase().includes(m) || l.leaf.toLowerCase().includes(m);
       }).sort((a, b) => (a.role === b.role ? aliasOf(d, a.leaf).localeCompare(aliasOf(d, b.leaf)) : a.role === 'reading' ? -1 : 1));
+      // a tracing unit (a scope): ONE TRACK PER CHANNEL, CH<n> holding its traces and readings (js/trace-track.js)
+      const parts = d.traceLeaves && d.traceLeaves.size ? TT.split(lanes, d.traceLeaves) : null;
+      if (parts) { for (const p of parts) if (whole || p.lanes.length) out.push({ d, lanes: p.lanes, ch: p.ch }); continue; }
       if (whole || lanes.length) out.push({ d, lanes });
     }
     return out;
@@ -233,7 +239,7 @@
 
   // capture-timeline-data.js — see its header.
   const {
-    loadIndex, loadLive, loadReads, loadSeries, loadSessions, takeRows,
+    loadIndex, loadLive, loadReads, loadSeries, loadSessions, loadTraces, takeRows,
   } = window.CaptureTimelineData({
     API, G, READS_LIMIT, S, WIRE, device, getJson, laneWidth, num, roleOf, view,
   });
@@ -241,15 +247,28 @@
   // ------------------------------------------------------------- the timelines (every track at a glance)
   const ovEl = $('ov-rows');
   // like things like colours, a shade each, the background counting them in the resistor code (js/tones.js)
+  // A scope's CHANNEL counts as a unit of its model (owner 2026-11-12), its band the resistor
+  // code of its own number: CH1 brown, CH2 red. A split unit's own key takes its first channel's.
   let toneMap = new Map(), toneSig = '';
-  const toneEntry = (key) => {
-    const sig = [...S.devices.keys()].join('|');
-    if (sig !== toneSig) { toneSig = sig; toneMap = window.Tones.tones([...S.devices.keys()]); }
-    return toneMap.get(key) || { tone: TONES[0], band: '#000000', bandName: 'black', place: 0 };
+  const channelsOf = (d) => (d.traceLeaves && d.traceLeaves.size ? (TT.split([...d.lanes.values()], d.traceLeaves) || []).map((p) => p.ch) : []);
+  const toneKey = (key, ch) => (ch == null ? key : `${key}/CH${ch}`);
+  const toneEntry = (key, ch) => {
+    const keys = [...S.devices.values()].flatMap((d) => { const cs = channelsOf(d); return cs.length ? cs.map((c) => toneKey(d.key, c)) : [d.key]; });
+    const sig = keys.join('|');
+    if (sig !== toneSig) { toneSig = sig; toneMap = window.Tones.tones(keys); }
+    const d = S.devices.get(key);
+    if (ch == null && !toneMap.has(key) && d) { const cs = channelsOf(d); if (cs.length) ch = cs[0]; }
+    const t = toneMap.get(toneKey(key, ch)) || { tone: TONES[0], band: '#000000', bandName: 'black', place: 0 };
+    if (ch == null) return t;
+    const [bandName, band] = window.Tones.RESISTOR[ch % window.Tones.RESISTOR.length];
+    return { ...t, band, bandName, place: ch - 1, channel: ch };
   };
-  const toneOf = (key) => toneEntry(key).tone;
-  const bandStyle = (key) => { const t = toneEntry(key); return `--tone:${t.tone};--band:${t.band}`; };
-  const bandTitle = (key) => { const t = toneEntry(key); return `${t.bandName} (${t.place + 1}${['st', 'nd', 'rd'][t.place] || 'th'} of its model)`; };
+  const toneOf = (key, ch) => toneEntry(key, ch).tone;
+  const bandStyle = (key, ch) => { const t = toneEntry(key, ch); return `--tone:${t.tone};--band:${t.band}`; };
+  const bandTitle = (key, ch) => {
+    const t = toneEntry(key, ch);
+    return t.channel ? `${t.bandName} (channel ${t.channel})` : `${t.bandName} (${t.place + 1}${['st', 'nd', 'rd'][t.place] || 'th'} of its model)`;
+  };
   // ⧉ the unit's own interface, opened by the shell (OS go-to-device: its console, or why there is none)
   const openBtn = (key) => `<button class="open-dev" data-open="${esc(key)}" title="Open ${esc(key)}'s interface">⧉</button>`;
   function openDevice(key, label) {
@@ -271,7 +290,7 @@
   }, true);
   let ovSignature = '';
   function buildOverview() {
-    const shown = visible().map(({ d }) => d);
+    const shown = [...new Set(visible().map(({ d }) => d))];   // one row per unit: its channel tracks share its rigs
     const sig = shown.map((d) => `${d.key}=${nameOf(d)}`).join('|');
     if (sig === ovSignature) return;
     ovSignature = sig;
@@ -335,10 +354,10 @@
 
   // capture-timeline-draw.js — see its header.
   const {
-    X, clipLabel, clipPath, deadZone, drawActivity, drawNumeric, drawRuler, drawText, drawTicks,
+    X, clipLabel, clipPath, deadZone, drawActivity, drawNumeric, drawRuler, drawText, drawTicks, drawTrace,
     grid, quietHaze, sized, stamp, tickMarks, timeAtFrac,
   } = window.CaptureTimelineDraw({
-    $, G, OVERLOAD, S, STEPS, fmt, hue, now, runsOf, view,
+    $, G, OVERLOAD, S, STEPS, TT, fmt, hue, now, runsOf, view,
   });
 
   function drawSessions() {
@@ -434,6 +453,8 @@
         if (!lane || !canvas) return;
         if (lane.kind === 'numeric') drawNumeric(canvas, lane, tone, d); else drawText(canvas, lane, d);
       });
+      const traceCanvas = trackEl.querySelector('.row.trace > canvas');
+      if (traceCanvas) drawTrace(traceCanvas, d, trackEl.dataset.channel ? Number(trackEl.dataset.channel) : null);
     });
     tracksEl.querySelectorAll('.row.act > canvas').forEach((canvas) => {
       const trackEl = canvas.closest('.track');
@@ -451,14 +472,14 @@
   const {
     build, describeAt, writeValues,
   } = window.CaptureTimelineLanes({
-    G, LIVE_EVERY_MS, OVERLOAD, S, TONES, X, aliasOf, aliasesOf, bandStyle, clipLabel, esc, fkButtons, fmt, openBtn,
+    G, LIVE_EVERY_MS, OVERLOAD, S, TONES, TT, X, aliasOf, aliasesOf, bandStyle, clipLabel, esc, fkButtons, fmt, openBtn,
     laneWidth, nameOf, now, num, paintRepeats, runsOf, stamp, timeAtFrac, tracksEl, visible,
   });
 
   // ------------------------------------------------------------- moving through time
   let seriesTimer = null;
   function setView(from, to, follow) {
-    const min = 10, max = 30 * 86400;
+    const min = TT.MIN_SPAN, max = 30 * 86400;   // down to 100 µs: a scope's trace opens out to scale
     let span = Math.min(max, Math.max(min, to - from));
     view.follow = !!follow;
     if (view.follow) { to = now(); from = to - span; }
@@ -469,7 +490,9 @@
     draw();
     // fetch again when the view leaves what was fetched, or zooms in far enough to want finer buckets
     const f = S.fetched;
-    const finer = f && Number.isFinite(f.to) ? (f.to - f.from) / span > 3 : (now() - (f ? f.from : 0)) / span > 3;
+    // (under 40 s the series window stays a minute wide — loadSeries — so a deep zoom fetches nothing finer)
+    const per = Math.max(span, 40);
+    const finer = f && Number.isFinite(f.to) ? (f.to - f.from) / per > 3 : (now() - (f ? f.from : 0)) / per > 3;
     if (!f || from < f.from || (Number.isFinite(f.to) && to > f.to) || finer) {
       clearTimeout(seriesTimer);
       seriesTimer = setTimeout(() => refresh(true), 250);
@@ -498,7 +521,7 @@
       await loadIndex();
       if (series || !S.fetched) await loadSeries();
       // the reads ask again from scratch by themselves when the window reaches further back than they do
-      await Promise.all([loadLive().catch(() => {}), loadReads(false).catch(() => {}), loadControls().catch(() => {}), loadSessions().catch(() => {}),
+      await Promise.all([loadLive().catch(() => {}), loadReads(false).catch(() => {}), loadTraces(!!series).catch(() => {}), loadControls().catch(() => {}), loadSessions().catch(() => {}),
         loadRepeats().catch(() => {}), loadRecord().catch(() => {})]);
       build();
       buildOverview();
@@ -531,9 +554,11 @@
   setInterval(async () => {
     if (document.hidden) return;
     try {
-      const [live, reads] = await Promise.all([loadLive(), view.follow ? loadReads(false) : new Set(), loadControls().catch(() => {}),
+      const [live, reads, traces] = await Promise.all([loadLive(), view.follow ? loadReads(false) : new Set(),
+        loadTraces().catch(() => new Set()), loadControls().catch(() => {}),
         loadSessions().catch(() => {}), loadRepeats().catch(() => {}), loadRecord().catch(() => {})]);   // LIVE: the clips grow with the newest reads
-      const changed = new Set([...live, ...reads]);
+      const changed = new Set([...live, ...reads, ...traces]);
+      if (traces.size) { build(); if (!view.follow) scheduleDraw(traces); }   // a scope's first snapshot: its TRACE track appears
       drawSessions();
       if (view.follow && changed.size) scheduleDraw(changed); else writeValues();   // only the tracks whose data came in
     } catch (_) { /* next time */ }
@@ -620,7 +645,7 @@
     if (e.target.closest('.head')) { if (S.scrub != null) hideCursor(); return; }
     showCursor(e.clientX);
     const rowEl = e.target.closest('.row');
-    if (rowEl && S.scrub != null && S.gantivity) describeAt(rowEl, S.scrub);
+    if (rowEl && S.scrub != null && (S.gantivity || rowEl.classList.contains('trace'))) describeAt(rowEl, S.scrub);
   });
   tracksEl.addEventListener('mouseleave', hideCursor);
 

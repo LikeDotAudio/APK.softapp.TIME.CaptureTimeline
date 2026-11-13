@@ -15,7 +15,7 @@
 window.CaptureTimelineDraw = function (c) {
   'use strict';
   const {
-    $, G, OVERLOAD, S, STEPS, fmt, hue, now, runsOf, view,
+    $, G, OVERLOAD, S, STEPS, TT, fmt, hue, now, runsOf, view,
   } = c;
 
   function sized(canvas) {
@@ -347,13 +347,113 @@ window.CaptureTimelineDraw = function (c) {
     deadZone(g, w, h, d.key, false);
   }
 
+  /* THE TRACE LANE (js/trace-track.js): every captured screen of the unit (one channel
+     of it on a channel track) at its trigger instant, glowing like a found treasure, and
+     TO SCALE — each sample at ts + start + i·x_increment through the timeline's own
+     mapping. Narrower than TT.OPEN_PX it is its glowing marker; wider, its waveform
+     opens out on a scope-dark plate, the zoom ladder nested inside, the finest on top. */
+  const SCOPE_COLOURS = ['#e8d44d', '#4fd18b', '#5aa9ff', '#ff6fb1'];   // trace-graph.js's: the scope's own, CH1..4
+  const GOLD = '#ffcf5a';
+  // the instant ts + off at x — linear: off scaled about ts (ts + off would lose the µs to doubles)
+  const xAtFor = (w) => (ts, off) => (S.logTime ? X(ts + off, w) : X(ts, w) + (off / (view.to - view.from)) * w);
+  function treasure(g, x, h, hot) {
+    const r = Math.min(h * 0.45, hot ? 16 : 11);
+    const glow = g.createRadialGradient(x, h / 2, 0, x, h / 2, r);
+    glow.addColorStop(0, hot ? 'rgba(255,236,160,.95)' : 'rgba(255,214,110,.75)');
+    glow.addColorStop(0.35, 'rgba(255,190,60,.35)');
+    glow.addColorStop(1, 'rgba(255,170,40,0)');
+    g.fillStyle = glow; g.fillRect(x - r, h / 2 - r, 2 * r, 2 * r);
+    g.fillStyle = GOLD; g.fillRect(x - 0.5, 3, 1, h - 6);
+    const k = hot ? 4.5 : 3.5;   // the gem
+    g.beginPath(); g.moveTo(x, h / 2 - k); g.lineTo(x + k, h / 2); g.lineTo(x, h / 2 + k); g.lineTo(x - k, h / 2); g.closePath();
+    g.fillStyle = '#fff6d0'; g.fill();
+  }
+  function drawTrace(canvas, d, ch) {
+    const [g, w, h] = sized(canvas);
+    grid(g, w, h);
+    const xAt = xAtFor(w);
+    // older than the newest snapshots asked for: not held here, hatched — never drawn as "nothing captured"
+    if (d.traceCut != null && d.traceCut > view.from) { g.fillStyle = hatch(g); g.fillRect(0, 0, Math.max(0, X(d.traceCut, w)), h); }
+    const hotTs = S.scrub != null || S.park ? (TT.at((d.traces || []).map((x) => TT.forChannel(x, ch)).filter(Boolean), S.scrub != null ? S.scrub : S.park.ts) || {}).ts : null;
+    let markerCol = -Infinity;
+    for (const s0 of d.traces || []) {
+      const snap = TT.forChannel(s0, ch);
+      if (!snap) continue;
+      const [a, b] = TT.extent(snap);
+      if (b < view.from - (view.to - view.from) * 0.02 || a > view.to + (view.to - view.from) * 0.02) continue;
+      const p = TT.place(snap, xAt);
+      const hot = snap.ts === hotTs;
+      if (!p.open) {                              // a sliver at this zoom: its glowing marker, one per 3 px
+        if (!hot && p.x - markerCol < 3) continue;
+        markerCol = p.x;
+        treasure(g, p.x, h, hot);
+        continue;
+      }
+      // opened out: the plate, its graticule, each shot to scale (coarse first, finest on top)
+      const x0 = Math.max(-2, p.x0), x1 = Math.min(w + 2, p.x1);
+      g.save();
+      g.beginPath(); g.rect(x0, 0, x1 - x0, h); g.clip();
+      g.fillStyle = 'rgba(5,8,5,.92)'; g.fillRect(x0, 1, x1 - x0, h - 2);
+      g.strokeStyle = 'rgba(80,110,80,.28)'; g.lineWidth = 1; g.beginPath();
+      for (let i = 1; i < 10 && p.x1 - p.x0 > 80; i++) { const gx = p.x0 + (p.x1 - p.x0) * i / 10; g.moveTo(gx, 1); g.lineTo(gx, h - 1); }
+      for (let i = 1; i < 8; i++) { const gy = 1 + (h - 2) * i / 8; g.moveTo(x0, gy); g.lineTo(x1, gy); }
+      g.stroke();
+      const leaves = TT.ladder(snap);
+      for (const leaf of leaves) {
+        const doc = snap.traces[leaf];
+        if (!TT.timed(doc)) continue;
+        const level = TT.levelOf(leaf, doc);
+        const n = TT.channelOf(leaf) || 1;
+        const colour = SCOPE_COLOURS[(n - 1) % SCOPE_COLOURS.length];
+        const pts = TT.polyline(doc, snap.ts, xAt, h, 3);
+        if (pts.length < 2) continue;
+        if (level) {                              // a zoom shot: its own span bracketed in gold, a name at its foot
+          const [za, zb] = TT.span(doc);
+          const zx0 = xAt(snap.ts, za), zx1 = xAt(snap.ts, zb);
+          g.fillStyle = 'rgba(255,207,90,.06)'; g.fillRect(zx0, 1, zx1 - zx0, h - 2);
+          g.strokeStyle = 'rgba(255,207,90,.45)'; g.strokeRect(zx0 + 0.5, 1.5, Math.max(1, zx1 - zx0 - 1), h - 3);
+          if (zx1 - zx0 > 40) { g.fillStyle = 'rgba(255,207,90,.8)'; g.font = '9px ui-monospace, monospace'; g.textBaseline = 'bottom'; g.fillText(doc.zoom || TT.LEVELS[level] || 'zoom', zx0 + 3, h - 2); }
+        }
+        g.shadowColor = colour; g.shadowBlur = hot ? 10 : 6;
+        g.strokeStyle = colour; g.globalAlpha = level ? 1 : (leaves.length > 1 ? 0.75 : 1); g.lineWidth = level ? 1.4 : 1.2;
+        g.beginPath(); g.moveTo(pts[0][0], pts[0][1]);
+        for (let i = 1; i < pts.length; i++) g.lineTo(pts[i][0], pts[i][1]);
+        g.stroke();
+        g.shadowBlur = 0; g.globalAlpha = 1;
+      }
+      g.restore();
+      // the plate's golden rim, the trigger instant, and its time stamp
+      g.save();
+      g.shadowColor = GOLD; g.shadowBlur = hot ? 14 : 9;
+      g.strokeStyle = hot ? '#ffe9a8' : 'rgba(255,207,90,.85)'; g.lineWidth = hot ? 2 : 1.4;
+      g.strokeRect(p.x0 + 0.5, 1.5, Math.max(1, p.x1 - p.x0 - 1), h - 3);
+      g.restore();
+      g.setLineDash([3, 3]); g.strokeStyle = 'rgba(255,207,90,.9)'; g.lineWidth = 1;
+      g.beginPath(); g.moveTo(Math.round(p.x) + 0.5, 1); g.lineTo(Math.round(p.x) + 0.5, h - 1); g.stroke(); g.setLineDash([]);
+      const label = `◆ ${TT.stampMs(snap.ts)}`;
+      g.font = '10px ui-monospace, monospace'; g.textBaseline = 'top';
+      const lx = Math.min(Math.max(p.x0 + 4, 4), w - g.measureText(label).width - 4);
+      g.fillStyle = 'rgba(0,0,0,.6)'; g.fillRect(lx - 2, 3, g.measureText(label).width + 4, 12);
+      g.fillStyle = GOLD; g.fillText(label, lx, 4);
+    }
+    deadZone(g, w, h, d.key, false);
+  }
+
   // ------------------------------------------------------------- the ruler
+  // under a second (a deep zoom into a trace snapshot): 100 µs … 0.5 s
+  const SUB = [1e-5, 2e-5, 5e-5, 1e-4, 2e-4, 5e-4, 1e-3, 2e-3, 5e-3, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5];
   function niceStep(w) {
     const want = (view.to - view.from) / Math.max(1, w / 110);
-    return STEPS.find((s) => s >= want) || 86400 * Math.ceil(want / 86400);
+    return SUB.concat(STEPS).find((s) => s >= want) || 86400 * Math.ceil(want / 86400);
   }
   function label(t, step) {
     const d = new Date(t * 1000);
+    if (step < 1) {   // the second and its fraction to the step's own digits
+      const digits = Math.min(6, Math.ceil(-Math.log10(step) - 1e-9));
+      const frac = (((t % 1) + 1) % 1).toFixed(digits).slice(1);
+      const two = (n) => String(n).padStart(2, '0');
+      return `${two(d.getHours())}:${two(d.getMinutes())}:${two(d.getSeconds())}${frac.startsWith('1') ? '' : frac}`;
+    }
     if (step >= 86400) return d.toLocaleDateString();
     if (step >= 60) return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
     return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
@@ -394,9 +494,9 @@ window.CaptureTimelineDraw = function (c) {
     const ago = (a) => (a === 0 ? (view.follow ? 'now' : label(view.to, 1))
       : a >= 86400 ? `-${+(a / 86400).toFixed(1)}d`
       : a >= 3600 ? `-${+(a / 3600).toFixed(1)}h`
-      : a >= 60 ? `-${+(a / 60).toFixed(1)}m` : `-${a}s`);
+      : a >= 60 ? `-${+(a / 60).toFixed(1)}m` : a >= 1 ? `-${a}s` : `-${TT.si(a, 's').replace(' ', '')}`);
     let lastX = Infinity;
-    for (const a of [0].concat(STEPS, [259200, 604800, 1209600, 2592000])) {
+    for (const a of [0].concat(SUB, STEPS, [259200, 604800, 1209600, 2592000])) {
       if (a > span) break;
       const t = view.to - a, x = X(t, w);
       if (a && lastX - x < 70) continue;
@@ -431,7 +531,7 @@ window.CaptureTimelineDraw = function (c) {
   }
 
   return {
-    X, clipLabel, clipPath, deadZone, drawActivity, drawNumeric, drawRuler, drawText, drawTicks,
+    X, clipLabel, clipPath, deadZone, drawActivity, drawNumeric, drawRuler, drawText, drawTicks, drawTrace,
     grid, quietHaze, sized, stamp, tickMarks, timeAtFrac,
   };
 };

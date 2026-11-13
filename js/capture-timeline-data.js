@@ -16,6 +16,10 @@ window.CaptureTimelineData = function (c) {
   const {
     API, G, READS_LIMIT, S, WIRE, device, getJson, laneWidth, num, roleOf, view,
   } = c;
+  const TT = window.TraceTrack;           // js/trace-track.js — the TRACE track's snapshots
+  const TRACE_LIMIT = 200;                // snapshots asked per channel at once (~3 KB each)
+  const TRACE_EVERY_MS = 10000;           // asked for new snapshots this often, at most
+  const traceLeaves = (d) => d.traceLeaves || (d.traceLeaves = new Set());
 
   async function loadIndex() {
     const since = view.from;
@@ -33,6 +37,13 @@ window.CaptureTimelineData = function (c) {
       d.ticks = timeline.lanes[key] || [];
       d.attention = (timeline.attention || {})[key] || [];
     }
+    // the recorder's tracer says which units it traces, how many channels and which zoom levels:
+    // their Trace/CHAN<n> and Trace/Zoom/<level>/CHAN<n> leaves (tracer.rs), even when none is in the rig now
+    for (const [key, t] of Object.entries((summary.recorder && summary.recorder.traces) || {})) {
+      const d = S.devices.get(key);
+      if (!d || !t) continue;
+      for (const leaf of TT.leavesOf(t)) traceLeaves(d).add(leaf);
+    }
     const c = summary.recorder && summary.recorder.counts;
     S.counts = c;
     S.offline = (summary.recorder && summary.recorder.offline) || {};
@@ -42,8 +53,11 @@ window.CaptureTimelineData = function (c) {
     const width = Math.max(200, laneWidth());
     const points = Math.max(60, Math.min(1000, Math.round(width / 2)));
     const span = view.to - view.from;
-    const from = view.from - span * 0.25;   // a margin either side: a small pan needs no fetch
-    const to = view.follow ? null : view.to + span * 0.25;
+    // a margin either side: a small pan needs no fetch — and never under 30 s, so a deep zoom
+    // into a trace snapshot (to 100 µs) keeps every lane's readings around it
+    const pad = Math.max(span * 0.25, 30);
+    const from = view.from - pad;
+    const to = view.follow ? null : view.to + pad;
     const q = (key) => `${API}/peak?device=${encodeURIComponent(key)}&since=${from}${to ? `&until=${to}` : ''}&points=${points}`;
     // an offline unit whose gap began before this window has nothing in it: not fetched
     const wanted = [...S.devices.keys()].filter((key) => !(S.offline[key] && S.offline[key].since < from));
@@ -79,6 +93,8 @@ window.CaptureTimelineData = function (c) {
       for (const r of [...(row.readings || []), ...(row.settings || [])]) rows[r.leaf] = r;
       S.live[row.device] = { ts: row.ts, rows };
       if (!d) continue;
+      // a scope's shown channels (describe()'s `traces`): this device has a TRACE track
+      for (const leaf of Object.keys(row.traces || {})) if (TT.isTraceLeaf(leaf)) traceLeaves(d).add(leaf);
       if (row.ts > d.last) {
         d.last = row.ts;
         changed.add(d.key);
@@ -161,6 +177,7 @@ window.CaptureTimelineData = function (c) {
     };
     const events = [];
     for (const row of d.reads.rows) {
+      if (TT.isTraceLeaf(row.leaf)) { traceLeaves(d).add(row.leaf); continue; }   // the TRACE track's (loadTraces), not a lane
       if (WIRE.has(row.leaf)) { const e = G.exchangeOf(row); if (e) events.push(e); continue; }
       if (row.leaf === 'Nab' && row.value) {
         let snap = null;
@@ -206,6 +223,39 @@ window.CaptureTimelineData = function (c) {
     return landed;
   }
 
+  /* THE TRACE TRACK (js/trace-track.js): every Trace/<channel> row a device kept —
+     each a scope screen captured at its trigger instant — asked per channel
+     (/reads?leaf=, the newest TRACE_LIMIT), merged into d.traces (snapshots, one per
+     moment, every channel together). The first ask, or a view reaching further back
+     than what is held, asks from the view's start; after that only what is newer.
+     What is held stays when the view zooms in: the snapshots are drawn to scale. */
+  let tracesAt = 0;
+  async function loadTraces(force) {
+    const changed = new Set();
+    if (!force && Date.now() - tracesAt < TRACE_EVERY_MS) return changed;   // a scope traces every 20 s or so
+    tracesAt = Date.now();
+    const span = view.to - view.from;
+    const want = view.from - Math.max(span * 0.25, 30);
+    await Promise.all([...S.devices.values()].map(async (d) => {
+      if (!d.traceLeaves || !d.traceLeaves.size) return;
+      const back = d.traceCover == null || want < d.traceCover;
+      const last = d.traces && d.traces.length ? d.traces[d.traces.length - 1].ts : null;
+      const since = back || last == null ? want : last;
+      const asks = [...d.traceLeaves].map((leaf) => getJson(`${API}/reads?device=${encodeURIComponent(d.key)}&leaf=${encodeURIComponent(leaf)}&since=${since}&limit=${TRACE_LIMIT}`)
+        .then((b) => b.reads || []).catch(() => null));
+      const got = await Promise.all(asks);
+      if (got.every((r) => r == null)) return;
+      const rows = got.flatMap((r) => r || []);
+      if (back) d.traceCover = Math.min(d.traceCover == null ? Infinity : d.traceCover, since);
+      // the limit cut a look back: before the oldest kept, the track says it holds nothing (drawn hazed)
+      if (back) d.traceCut = Math.max(since, ...got.map((r) => (r && r.length >= TRACE_LIMIT ? r[0].ts : -Infinity)));
+      const before = d.traces ? d.traces.length : 0;
+      d.traces = TT.merge(d.traces || [], TT.snapshots(rows));
+      if (d.traces.length !== before || (d.traces.length && d.traces[d.traces.length - 1].ts !== last)) changed.add(d.key);
+    }));
+    return changed;
+  }
+
   /* THE SESSION LANE (ROAD-3744): when ⏺ RECORD was on, from the recorder's own
      RECORD / STOP edges. A session is a red clip; haze where the recorder has not
      said it is still recording; stopped time is empty. */
@@ -215,6 +265,6 @@ window.CaptureTimelineData = function (c) {
   }
 
   return {
-    loadIndex, loadLive, loadReads, loadSeries, loadSessions, takeRows,
+    loadIndex, loadLive, loadReads, loadSeries, loadSessions, loadTraces, takeRows,
   };
 };

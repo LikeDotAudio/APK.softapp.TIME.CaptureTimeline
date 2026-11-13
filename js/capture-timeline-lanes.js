@@ -14,13 +14,13 @@
 window.CaptureTimelineLanes = function (c) {
   'use strict';
   const {
-    G, LIVE_EVERY_MS, OVERLOAD, S, TONES, X, aliasOf, aliasesOf, bandStyle, clipLabel, esc, fkButtons, fmt, openBtn,
+    G, LIVE_EVERY_MS, OVERLOAD, S, TONES, TT, X, aliasOf, aliasesOf, bandStyle, clipLabel, esc, fkButtons, fmt, openBtn,
     laneWidth, nameOf, now, num, paintRepeats, runsOf, stamp, timeAtFrac, tracksEl, visible,
   } = c;
 
   function build() {
     const shown = visible();
-    const signature = (S.gantivity ? 'G|' : '') + shown.map(({ d, lanes }) => `${d.key}${S.folded.has(d.key) ? '-' : '+'}:${lanes.map((l) => l.leaf).join(',')}`).join('|');
+    const signature = (S.gantivity ? 'G|' : '') + shown.map(({ d, lanes, ch }) => `${d.key}${ch != null ? `#${ch}` : ''}${d.traces && d.traces.length ? '~' : ''}${S.folded.has(d.key) ? '-' : '+'}:${lanes.map((l) => l.leaf).join(',')}`).join('|');
     if (signature === S.signature) return;
     if (tracksEl.contains(document.activeElement) && document.activeElement.tagName === 'INPUT') return;   // never under a hand
     S.signature = signature;
@@ -28,15 +28,16 @@ window.CaptureTimelineLanes = function (c) {
       tracksEl.innerHTML = `<div class="empty">${S.devices.size ? 'Nothing matches.' : 'Nothing recorded in this window yet.'}</div>`;
       return;
     }
-    tracksEl.innerHTML = shown.map(({ d, lanes }, i) => {
+    tracksEl.innerHTML = shown.map(({ d, lanes, ch }, i) => {
       const named = !!(S.setups[d.key] && S.setups[d.key].name);
-      return `<div class="track${S.folded.has(d.key) ? ' folded' : ''}" data-device="${esc(d.key)}" style="${bandStyle(d.key)}">
+      const chan = ch != null ? `<span class="chan" title="Channel ${ch} of ${esc(nameOf(d))} — its own track: its traces and readings">CH${ch}</span>` : '';
+      return `<div class="track${S.folded.has(d.key) ? ' folded' : ''}${ch != null ? ' channel' : ''}" data-device="${esc(d.key)}"${ch != null ? ` data-channel="${ch}"` : ''} style="${bandStyle(d.key, ch)}">
         <div class="row dev"><div class="head">
           <div class="line1">
             <button class="arm-btn" data-arm="track" aria-pressed="false" title="Ⓡ RECORD-ARM">R</button>
             ${openBtn(d.key)}
             <button class="fold" title="Fold / unfold its lanes">${S.folded.has(d.key) ? '▸' : '▾'}</button>
-            <input class="name${named ? '' : ' auto'}" data-field="name" value="${esc(nameOf(d))}" title="What you call this device — saved, timestamped">
+            <input class="name${named ? '' : ' auto'}" data-field="name" value="${esc(nameOf(d))}" title="What you call this device — saved, timestamped">${chan}
             <button class="solo${S.solo.has(d.key) ? ' on' : ''}" title="Solo: show only soloed tracks">S</button>
           </div>${fkButtons()}
           <div class="key">${esc(d.key)} · ${lanes.length} lanes</div><span class="off"></span><span class="said"></span>
@@ -44,6 +45,10 @@ window.CaptureTimelineLanes = function (c) {
         ${S.gantivity ? `<div class="row act"><div class="head">
             <div class="line1"><span class="act-name" title="When the unit was being asked or answering: every exchange the recorder heard (Write / Read / Reply) a tick, exchanges closer than ${G.ACTIVITY_GAP_S} s one busy bar, an error red; the gaps are the unit idle">Activity</span><span class="value"></span></div>
           </div><canvas data-kind="activity"></canvas></div>` : ''}
+        ${(d.traceLeaves && d.traceLeaves.size) ? `<div class="row trace"><div class="head">
+            <div class="line1"><span class="trace-name" title="TRACE — every screen the recorder captured${ch != null ? ` of CH${ch}` : ''}, glowing at its trigger instant and drawn TO SCALE: zoom in (Linear t) and the waveform opens out at its own time base; the zoom ladder (forest → pore) nested inside it, the finest on top. The screen here: the snapshot at the playhead, or the newest — redrawn from its data">◆ Trace${ch != null ? ` CH${ch}` : ''}</span><span class="value"></span></div>
+            <div class="trace-screen"></div>
+          </div><canvas data-kind="trace"></canvas></div>` : ''}
         ${lanes.map((l) => {
           const aliased = !!aliasesOf(d)[l.leaf];
           return `<div class="row lane ${l.role}" data-leaf="${esc(l.leaf)}"><div class="head">
@@ -122,6 +127,27 @@ window.CaptureTimelineLanes = function (c) {
       el.innerHTML = `${esc(text.length > 24 ? text.slice(0, 23) + '…' : text)}${unit ? `<span class="unit">${esc(unit)}</span>` : ''}`;
       el.title = String(value ?? '');
     });
+    // the TRACE head: the snapshot at the playhead (or the newest), its instant, its screen redrawn (OS Recording's trace-graph.js)
+    tracksEl.querySelectorAll('.row.trace').forEach((rowEl) => {
+      const trackEl = rowEl.closest('.track');
+      const d = S.devices.get(trackEl.dataset.device);
+      const el = rowEl.querySelector('.value');
+      if (!d || !el) return;
+      const ch = trackEl.dataset.channel ? Number(trackEl.dataset.channel) : null;
+      const at = S.scrub != null ? S.scrub : S.park ? S.park.ts : null;
+      const mine = (d.traces || []).map((x) => TT.forChannel(x, ch)).filter(Boolean);
+      const snap = TT.at(mine, at);
+      el.className = `value${at != null ? ' scrub' : ''}${snap ? '' : ' stale'}`;
+      el.textContent = snap ? TT.stampMs(snap.ts) : (at != null ? 'none before' : 'no trace yet');
+      el.title = snap ? TT.describe(snap) : '';
+      const screen = rowEl.querySelector('.trace-screen');
+      const said = snap ? String(snap.ts) : '';
+      if (screen && screen.dataset.ts !== said) {
+        screen.dataset.ts = said;
+        if (!snap || !window.APKTraceGraph) screen.replaceChildren();
+        else window.APKTraceGraph.draw(screen, TT.forest(snap), { small: true });
+      }
+    });
     // the activity lane's head: busy or idle at the playhead, or now
     tracksEl.querySelectorAll('.row.act').forEach((rowEl) => {
       const d = S.devices.get(rowEl.closest('.track').dataset.device);
@@ -160,6 +186,19 @@ window.CaptureTimelineLanes = function (c) {
           ...(b.errors.length ? [`${b.errors.length} error${b.errors.length > 1 ? 's' : ''}:`, ...b.errors.slice(0, 5).map((e) => `  ${stamp(e.ts)} ${e.what}`)] : [])].join('\n')
           : 'idle — nothing asked or answered';
       }
+    } else if (d && rowEl.classList.contains('trace')) {
+      const ch = trackEl.dataset.channel ? Number(trackEl.dataset.channel) : null;
+      const w = Math.max(1, laneWidth());
+      const xt = X(t, w);
+      let best = null, bestPx = 6;
+      for (const s0 of d.traces || []) {
+        const snap = TT.forChannel(s0, ch);
+        if (!snap) continue;
+        const [a, b] = TT.extent(snap);
+        const px = t >= a && t <= b ? 0 : Math.min(Math.abs(X(a, w) - xt), Math.abs(X(b, w) - xt));
+        if (px <= bestPx) { best = snap; bestPx = px; }
+      }
+      text = best ? TT.describe(best) : (d.traceCut != null && t < d.traceCut ? 'not fetched — older snapshots than the newest held; pick a shorter window' : 'no trace captured here');
     } else if (d && rowEl.dataset.leaf) {
       const lane = d.lanes.get(rowEl.dataset.leaf);
       const runs = lane && runsOf(d, lane, t);

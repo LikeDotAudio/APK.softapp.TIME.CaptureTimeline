@@ -186,6 +186,24 @@ select#smooth.on { border-color: var(--accent); color: var(--accent); font-weigh
             color: var(--dim); border-radius: 3px; cursor: pointer; }
 .open-dev:hover { color: var(--ink); border-color: var(--tone); }
 .ov-row .open-dev { align-self: center; font-size: 9px; line-height: 12px; margin-left: 3px; }
+/* THE TRACE TRACK (js/trace-track.js): a scope's captured screens, glowing at their trigger
+   instants and to scale. At least 2× a reading lane by default — display only; the track's
+   own scale (F, the sash) grows it past that, and only that scale sets the read rate. */
+.row.trace > .head { border-left: 4px solid color-mix(in srgb, #ffcf5a 55%, transparent); padding: 3px 8px 3px 16px;
+                     background: color-mix(in srgb, #ffcf5a 5%, var(--panel)); justify-content: flex-start; gap: 3px; }
+.row.trace > canvas { height: calc(46px * max(2, var(--scale, 1))); background: #0b0d0b; border-top: 1px solid #1f1f1f; }
+.track.folded .row.trace { display: none; }
+.trace .line1 { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px; align-items: baseline; }
+.trace .trace-name { color: #ffcf5a; font-size: 10px; text-transform: uppercase; letter-spacing: .06em; cursor: help;
+                     text-shadow: 0 0 6px rgba(255, 207, 90, .55); }
+.trace .value { font-size: 10px; color: #ffe9a8; }
+.trace .value.stale { color: var(--dim); }
+.trace-screen { min-height: 0; overflow: hidden; }
+.trace-screen .trace-graph { display: block; width: auto; height: calc(46px * max(2, var(--scale, 1)) - 26px); max-width: 100%;
+                             border: 1px solid rgba(255, 207, 90, .35); border-radius: 3px; box-shadow: 0 0 6px rgba(255, 207, 90, .25); }
+/* ONE TRACK PER CHANNEL: CH<n> beside the unit's name, in its band (CH1 brown, CH2 red) */
+.chan { flex: none; padding: 0 5px; border-radius: 3px; font: 700 9px/14px ui-monospace, Menlo, Consolas, monospace;
+        background: var(--band, #333); color: #fff; text-shadow: 0 0 2px #000; }
 
 /* LANE STATS under a reading's value: its lifetime average and its last 10 s min / max (js/lane-stats.js) */
 .lane .stats { display: flex; justify-content: flex-end; gap: 8px; font: 9px/12px ui-monospace, Menlo, Consolas, monospace; color: var(--dim); white-space: nowrap; overflow: hidden; }
