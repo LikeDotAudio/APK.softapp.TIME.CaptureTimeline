@@ -13,7 +13,7 @@
 window.CaptureTimelineControls = function (c) {
   'use strict';
   const {
-    $, API, FK, FLASH_MS, FLASH_POLL_MS, S, esc, getJson, scheduleDraw, stamp, status,
+    $, API, FK, FLASH_MS, FLASH_POLL_MS, S, esc, getJson, scheduleDraw, stamp, status, takeRows,
   } = c;
 
   const nowS = () => Date.now() / 1000;
@@ -138,7 +138,11 @@ window.CaptureTimelineControls = function (c) {
       fl.asking = true;
       const since = fl.cursor != null ? fl.cursor : nowS() - 2;
       getJson(`${API}/reads?device=${encodeURIComponent(key)}&since=${since}&limit=500`)
-        .then((b) => { const r = FK.answered(b.reads || [], fl.cursor); fl.cursor = r.cursor ?? since; fl.pending = FK.queue(fl.pending, r.flashes); })
+        .then((b) => {
+          const r = FK.answered(b.reads || [], fl.cursor); fl.cursor = r.cursor ?? since; fl.pending = FK.queue(fl.pending, r.flashes);
+          // and played as it is recorded: the answers onto the track now (js/capture-timeline-data.js takeRows)
+          if (takeRows(key, b.reads || [])) scheduleDraw(new Set([key]));
+        })
         .catch(() => {})
         .finally(() => { fl.asking = false; });
     }

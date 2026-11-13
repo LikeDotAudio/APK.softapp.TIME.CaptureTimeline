@@ -111,11 +111,18 @@ window.CaptureTimelineDraw = function (c) {
   function drawNumeric(canvas, lane, tone, d) {
     const [g, w, h] = sized(canvas);
     grid(g, w, h);
-    // GANTIVITY: the clips first, the curve over them — a held value is a clip, its wobble still a line
+    // A NUMBER IS ITS GRAPH (owner 2026-11-12: "the data brick … should be a mouse over or
+    // really, what is in the graph"): no value clips on a numeric lane — hovering names the run
+    // (describeAt) — only the hazed "no answer" clips, since absence must still be seen.
     const runs = runsOf(d, lane);
-    if (runs) drawClips(g, w, h, runs, lane, tone, Math.max(0, X(Math.max(view.from, d.reads.cover), w)));
-    const inView = lane.series.filter((b) => b[0] + lane.bucket >= view.from && b[0] <= view.to);
-    const live = lane.live.filter((p) => p[0] >= view.from && p[0] <= view.to);
+    const cover = runs ? Math.max(view.from, d.reads.cover) : Infinity;
+    if (runs) drawClips(g, w, h, runs.filter((r) => r.haze), lane, tone, Math.max(0, X(cover, w)), true);
+    // where the raw reads reach, every reading is a point (real time); before them, the summary's buckets
+    const raw = runs && d.points && d.points.get(lane.leaf)
+      ? d.points.get(lane.leaf).filter((p) => typeof p[1] === 'number' && p[0] >= cover && p[0] <= view.to) : [];
+    const rawTo = raw.length ? raw[raw.length - 1][0] : -Infinity;
+    const inView = lane.series.filter((b) => b[0] + lane.bucket >= view.from && b[0] <= view.to && b[0] + lane.bucket / 2 < cover);
+    const live = lane.live.filter((p) => p[0] >= view.from && p[0] <= view.to && p[0] > rawTo).concat(raw);
     let lo = Infinity, hi = -Infinity;
     for (const b of inView) if (Math.abs(b[3]) < OVERLOAD && Math.abs(b[2]) < OVERLOAD) { lo = Math.min(lo, b[2]); hi = Math.max(hi, b[3]); }
     for (const p of live) if (Math.abs(p[1]) < OVERLOAD) { lo = Math.min(lo, p[1]); hi = Math.max(hi, p[1]); }
@@ -255,12 +262,11 @@ window.CaptureTimelineDraw = function (c) {
      name bar on top carrying the value, a bright in-edge. A word takes its own
      hue (the same word is the same colour on every lane); a number takes the
      track's tone. A hazed clip is hatched, dashed, dim and named "no answer". */
-  function drawClips(g, w, h, runs, lane, tone, left) {
+  function drawClips(g, w, h, runs, lane, tone, left, over) {
     const end = view.follow ? now() : view.to;
     g.save();
     g.beginPath(); g.rect(left, 0, w - left, h); g.clip();
-    g.clearRect(left, 0, w - left, h);
-    grid(g, w, h);
+    if (!over) { g.clearRect(left, 0, w - left, h); grid(g, w, h); }   // over: haze laid on the graph, the grid kept
     g.font = '10px ui-monospace, monospace'; g.textBaseline = 'middle';
     const nameH = h > 30 ? 12 : h - 4;
     for (const r of runs) {

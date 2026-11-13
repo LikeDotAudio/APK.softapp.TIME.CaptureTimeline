@@ -231,7 +231,7 @@
 
   // capture-timeline-data.js — see its header.
   const {
-    loadIndex, loadLive, loadReads, loadSeries, loadSessions,
+    loadIndex, loadLive, loadReads, loadSeries, loadSessions, takeRows,
   } = window.CaptureTimelineData({
     API, G, READS_LIMIT, S, WIRE, device, getJson, laneWidth, num, roleOf, view,
   });
@@ -469,7 +469,7 @@
       if (series || !S.fetched) await loadSeries();
       // the reads ask again from scratch by themselves when the window reaches further back than they do
       await Promise.all([loadLive().catch(() => {}), loadReads(false).catch(() => {}), loadControls().catch(() => {}), loadSessions().catch(() => {}),
-        loadRepeats().catch(() => {})]);
+        loadRepeats().catch(() => {}), loadRecord().catch(() => {})]);
       build();
       buildOverview();
       draw();
@@ -502,7 +502,7 @@
     if (document.hidden) return;
     try {
       const [live, reads] = await Promise.all([loadLive(), view.follow ? loadReads(false) : new Set(), loadControls().catch(() => {}),
-        loadSessions().catch(() => {}), loadRepeats().catch(() => {})]);   // LIVE: the clips grow with the newest reads
+        loadSessions().catch(() => {}), loadRepeats().catch(() => {}), loadRecord().catch(() => {})]);   // LIVE: the clips grow with the newest reads
       const changed = new Set([...live, ...reads]);
       drawSessions();
       if (view.follow && changed.size) scheduleDraw(changed); else writeValues();   // only the tracks whose data came in
@@ -522,7 +522,7 @@
   const {
     askScale, loadControls, paintControls, press, thickness,
   } = window.CaptureTimelineControls({
-    $, API, FK, FLASH_MS, FLASH_POLL_MS, S, esc, getJson, scheduleDraw, stamp, status,
+    $, API, FK, FLASH_MS, FLASH_POLL_MS, S, esc, getJson, scheduleDraw, stamp, status, takeRows,
   });
 
   /* THE SASH at a track's foot: drag it to make the track taller and the unit read that
@@ -650,6 +650,47 @@
   }));
   $('follow').addEventListener('click', () => { if (!view.follow) S.park = null; setView(view.from, view.from + view.span, !view.follow); });
   $('zoom-in').addEventListener('click', () => zoom(0.5));
+
+  /* ⏺ REC — RECORD is a mode of this window (owner 2026-11-12: "record is just a mode on
+     the timeline"): the recorder's RECORD / STOP (POST /api/os/bench/record, retained on
+     its RECORD topic — the same switch the taskbar holds). Hazed until the recorder's
+     own status says so; never shown recording on a press alone. */
+  const recState = { on: null, running: false, asked: null };
+  async function loadRecord() {
+    const b = await getJson('/api/os/bench/record');
+    recState.on = b.recording === true;
+    recState.running = !!b.running;
+    if (recState.asked && recState.asked.on === recState.on) recState.asked = null;
+    paintRecord();
+    if (recState.asked && Date.now() / 1000 - recState.asked.at <= FK.ASK_TIMEOUT_S) setTimeout(() => loadRecord().catch(() => {}), 500);
+  }
+  function paintRecord() {
+    const st = FK.stateOf(!!recState.on, recState.asked, Date.now() / 1000);
+    const b = $('record');
+    b.classList.toggle('on', st === 'on');
+    b.classList.toggle('haze', st.startsWith('asking'));
+    b.classList.toggle('refused', st === 'refused' || !recState.running);
+    b.setAttribute('aria-pressed', String(st === 'on'));
+    b.textContent = st === 'on' || st === 'asking-on' ? '⏺ REC' : '⏺ Rec';
+    b.title = !recState.running ? 'RECORD: the recorder (Agent-CAPTURE_RECORDER) is not answering — a press is sent, but nothing proves it'
+      : { on: 'RECORDING: every unit asked on its cadence and kept, a focused (tall) track as often as it is tall · press to STOP',
+          off: 'RECORD: the recorder asks every unit on its cadence and keeps what it says, drawn here as it lands · a focused (tall) track is read and played as often as it is tall, even while stopped',
+          'asking-on': 'asked the recorder to RECORD — hazed until it says so', 'asking-off': 'asked the recorder to STOP — hazed until it says so',
+          refused: 'the recorder never said it changed — press to ask again' }[st];
+  }
+  $('record').addEventListener('click', async () => {
+    const on = FK.nextOn(FK.stateOf(!!recState.on, recState.asked, Date.now() / 1000));
+    recState.asked = { on, at: Date.now() / 1000 };
+    paintRecord();
+    try {
+      await getJson('/api/os/bench/record', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ on }) });
+    } catch (err) {
+      recState.asked = null;
+      $('status').innerHTML = `<span class="flag">RECORD not sent — ${esc(err.message)}</span>`;
+    }
+    paintRecord();
+    setTimeout(() => loadRecord().catch(() => {}), 300);
+  });
   $('zoom-out').addEventListener('click', () => zoom(2));
   function setTimeAxis(log) {
     S.logTime = log;

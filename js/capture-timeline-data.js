@@ -173,9 +173,37 @@ window.CaptureTimelineData = function (c) {
       add(row.leaf, row.ts, row.value);
     }
     d.runs = new Map([...points].map(([leaf, p]) => [leaf, G.runs(p)]));
+    // and every reading itself: a numeric lane draws its line from these where they reach (real time)
+    d.points = points;
     d.gaps = gaps;
     d.events = events;
     d.busy = G.activity(events);
+  }
+
+  /* PLAYING WHILE RECORDING (owner 2026-11-12: "if it's really tall in the play
+     window the recorder and player need to be combined"): the rows a focused
+     unit's answers kept, as the focus light fetches them (every FLASH_POLL_MS),
+     go straight onto its track — the Gantivity reads and the numeric lanes' live
+     points — not at the next LIVE_EVERY_MS. True when anything new landed. */
+  function takeRows(key, rows) {
+    const d = S.devices.get(key);
+    if (!d || !rows || !rows.length) return false;
+    let landed = false;
+    if (d.reads) {
+      const last = d.reads.rows.length ? d.reads.rows[d.reads.rows.length - 1].ts : -Infinity;
+      const fresh = rows.filter((x) => x.ts > last).sort((a, b) => a.ts - b.ts);
+      if (fresh.length) { d.reads.rows.push(...fresh); derive(d); landed = true; }
+    }
+    for (const r of rows) {
+      const lane = d.lanes.get(r.leaf);
+      if (!lane || lane.kind !== 'numeric' || r.value == null) continue;
+      const v = num(G.valueOf(r.value).value);
+      const tail = lane.live[lane.live.length - 1];
+      if (v == null || (tail && tail[0] >= r.ts)) continue;
+      lane.live.push([r.ts, v]);
+      landed = true;
+    }
+    return landed;
   }
 
   /* THE SESSION LANE (ROAD-3744): when ⏺ RECORD was on, from the recorder's own
@@ -187,6 +215,6 @@ window.CaptureTimelineData = function (c) {
   }
 
   return {
-    loadIndex, loadLive, loadReads, loadSeries, loadSessions,
+    loadIndex, loadLive, loadReads, loadSeries, loadSessions, takeRows,
   };
 };

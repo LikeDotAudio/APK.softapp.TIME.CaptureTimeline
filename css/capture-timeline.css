@@ -24,6 +24,10 @@ button, select, input[type=search] { background: var(--ground); color: var(--ink
   border-radius: 5px; padding: 4px 9px; font: inherit; cursor: pointer; }
 input[type=search] { cursor: text; min-width: 180px; }
 button.on { background: var(--accent); color: #111; border-color: var(--accent); font-weight: 700; }
+#record.on { background: var(--dead); border-color: var(--dead); color: #fff; animation: rec-pulse 1.6s ease-in-out infinite; }
+#record.haze { border-style: dashed; opacity: .65; font-style: italic; }
+#record.refused { border-style: dashed; color: var(--dim); }
+@keyframes rec-pulse { 50% { opacity: .7; } }
 #follow.on { background: var(--dead); border-color: var(--dead); color: #fff; }
 select#smooth.on { border-color: var(--accent); color: var(--accent); font-weight: 700; }
 .clock { font-family: ui-monospace, Menlo, Consolas, monospace; color: var(--ink); }
