@@ -179,3 +179,10 @@ select#smooth.on { border-color: var(--accent); color: var(--accent); font-weigh
 .arm-btn.part { border-color: var(--dead); color: var(--dead); }
 .arm-btn.haze { border-style: dashed; opacity: .6; font-style: italic; }
 .arm-btn.refused { border-style: dashed; border-color: var(--dead); }
+
+/* THE RESISTOR CODE behind a track's name: its place among its model's units (js/tones.js) */
+.ov-row .ov-head, .track > .row.dev > .head { background: color-mix(in srgb, var(--band, transparent) 22%, var(--panel)); }
+.open-dev { padding: 0 4px; font-size: 11px; line-height: 14px; flex: none; margin-right: 3px; background: transparent; border: 1px solid var(--edge);
+            color: var(--dim); border-radius: 3px; cursor: pointer; }
+.open-dev:hover { color: var(--ink); border-color: var(--tone); }
+.ov-row .open-dev { align-self: center; font-size: 9px; line-height: 12px; margin-left: 3px; }

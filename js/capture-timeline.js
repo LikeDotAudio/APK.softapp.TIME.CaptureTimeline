@@ -240,15 +240,43 @@
 
   // ------------------------------------------------------------- the timelines (every track at a glance)
   const ovEl = $('ov-rows');
-  const toneOf = (key) => TONES[[...S.devices.keys()].sort().indexOf(key) % TONES.length];
+  // like things like colours, a shade each, the background counting them in the resistor code (js/tones.js)
+  let toneMap = new Map(), toneSig = '';
+  const toneEntry = (key) => {
+    const sig = [...S.devices.keys()].join('|');
+    if (sig !== toneSig) { toneSig = sig; toneMap = window.Tones.tones([...S.devices.keys()]); }
+    return toneMap.get(key) || { tone: TONES[0], band: '#000000', bandName: 'black', place: 0 };
+  };
+  const toneOf = (key) => toneEntry(key).tone;
+  const bandStyle = (key) => { const t = toneEntry(key); return `--tone:${t.tone};--band:${t.band}`; };
+  const bandTitle = (key) => { const t = toneEntry(key); return `${t.bandName} (${t.place + 1}${['st', 'nd', 'rd'][t.place] || 'th'} of its model)`; };
+  // ⧉ the unit's own interface, opened by the shell (OS go-to-device: its console, or why there is none)
+  const openBtn = (key) => `<button class="open-dev" data-open="${esc(key)}" title="Open ${esc(key)}'s interface">⧉</button>`;
+  function openDevice(key, label) {
+    const prefix = `APK.audio/System/Protocols/${String(key).replace(/^([^/]+)\//, '$1/Device/')}`;
+    const shell = window.top !== window ? window.top : window.opener;
+    if (!shell) { $('status').innerHTML = `<span class="flag">Open in the OS to open ${esc(label || key)}'s interface</span>`; return; }
+    shell.postMessage({ apkos: 'device', action: 'open-console', prefix, label: label || key }, '*');
+  }
+  window.addEventListener('message', (e) => {
+    const m = e.data;
+    if (m && m.apkos === 'device' && m.action === 'no-console') $('status').innerHTML = `<span class="flag">No interface for ${esc(m.prefix)} — ${esc(m.why || 'none generated')}</span>`;
+  });
+  document.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-open]');
+    if (!b) return;
+    e.stopPropagation();
+    const d = S.devices.get(b.dataset.open);
+    openDevice(b.dataset.open, d ? nameOf(d) : '');
+  }, true);
   let ovSignature = '';
   function buildOverview() {
     const shown = visible().map(({ d }) => d);
     const sig = shown.map((d) => `${d.key}=${nameOf(d)}`).join('|');
     if (sig === ovSignature) return;
     ovSignature = sig;
-    ovEl.innerHTML = shown.length ? shown.map((d) => `<div class="ov-row" data-device="${esc(d.key)}" style="--tone:${toneOf(d.key)}">
-        <div class="ov-head"><span class="ov-name" title="${esc(d.key)} — click: its track">${esc(nameOf(d))}</span><span class="off"></span>${fkButtons()}</div><canvas></canvas></div>`).join('')
+    ovEl.innerHTML = shown.length ? shown.map((d) => `<div class="ov-row" data-device="${esc(d.key)}" style="${bandStyle(d.key)}">
+        <div class="ov-head" title="${esc(bandTitle(d.key))}">${openBtn(d.key)}<span class="ov-name" title="${esc(d.key)} — click: its track">${esc(nameOf(d))}</span><span class="off"></span>${fkButtons()}</div><canvas></canvas></div>`).join('')
       : `<div class="empty">${S.devices.size ? 'Nothing matches.' : 'Nothing captured in this window yet.'}</div>`;
   }
   function drawOverview() {
@@ -423,7 +451,7 @@
   const {
     build, describeAt, writeValues,
   } = window.CaptureTimelineLanes({
-    G, LIVE_EVERY_MS, OVERLOAD, S, TONES, X, aliasOf, aliasesOf, clipLabel, esc, fkButtons, fmt,
+    G, LIVE_EVERY_MS, OVERLOAD, S, TONES, X, aliasOf, aliasesOf, bandStyle, clipLabel, esc, fkButtons, fmt, openBtn,
     laneWidth, nameOf, now, num, paintRepeats, runsOf, stamp, timeAtFrac, tracksEl, visible,
   });
 

@@ -14,7 +14,7 @@
 window.CaptureTimelineLanes = function (c) {
   'use strict';
   const {
-    G, LIVE_EVERY_MS, OVERLOAD, S, TONES, X, aliasOf, aliasesOf, clipLabel, esc, fkButtons, fmt,
+    G, LIVE_EVERY_MS, OVERLOAD, S, TONES, X, aliasOf, aliasesOf, bandStyle, clipLabel, esc, fkButtons, fmt, openBtn,
     laneWidth, nameOf, now, num, paintRepeats, runsOf, stamp, timeAtFrac, tracksEl, visible,
   } = c;
 
@@ -29,12 +29,12 @@ window.CaptureTimelineLanes = function (c) {
       return;
     }
     tracksEl.innerHTML = shown.map(({ d, lanes }, i) => {
-      const tone = TONES[[...S.devices.keys()].sort().indexOf(d.key) % TONES.length];
       const named = !!(S.setups[d.key] && S.setups[d.key].name);
-      return `<div class="track${S.folded.has(d.key) ? ' folded' : ''}" data-device="${esc(d.key)}" style="--tone:${tone}">
+      return `<div class="track${S.folded.has(d.key) ? ' folded' : ''}" data-device="${esc(d.key)}" style="${bandStyle(d.key)}">
         <div class="row dev"><div class="head">
           <div class="line1">
             <button class="arm-btn" data-arm="track" aria-pressed="false" title="Ⓡ RECORD-ARM">R</button>
+            ${openBtn(d.key)}
             <button class="fold" title="Fold / unfold its lanes">${S.folded.has(d.key) ? '▸' : '▾'}</button>
             <input class="name${named ? '' : ' auto'}" data-field="name" value="${esc(nameOf(d))}" title="What you call this device — saved, timestamped">
             <button class="solo${S.solo.has(d.key) ? ' on' : ''}" title="Solo: show only soloed tracks">S</button>
