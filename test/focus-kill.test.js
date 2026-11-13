@@ -82,3 +82,19 @@ test('an asked scale is proven by the recorder honouring it, or 1 by the focus l
   assert.equal(FK.scaleProven({ scale: 1 }, false, undefined), true);
   assert.equal(FK.scaleProven({ scale: 1 }, true, 4), false);
 });
+
+// ------------------------------------------------------------- Ⓡ record-arm
+
+test('Ⓡ: the track arms whole or not; an item toggles itself; all items is the whole track', () => {
+  const lanes = ['a', 'b', 'c'];
+  assert.deepEqual(FK.armNext(null, null, lanes), []);
+  assert.equal(FK.armNext([], null, lanes), null);
+  assert.deepEqual(FK.armNext(null, 'b', lanes), ['b']);
+  assert.deepEqual(FK.armNext([], 'b', lanes), ['a', 'c'], 'one item off a whole track: the rest listed');
+  assert.deepEqual(FK.armNext(['a', 'c'], 'b', lanes), [], 'every item armed: the whole track');
+  assert.equal(FK.armNext(['b'], 'b', lanes), null, 'the last item off: disarmed');
+  assert.equal(FK.leafArmed([], 'x'), true);
+  assert.equal(FK.leafArmed(['a'], 'b'), false);
+  assert.equal(FK.leafArmed(null, 'a'), false);
+  assert.ok(FK.sameArm(['b', 'a'], ['a', 'b']) && FK.sameArm(null, null) && !FK.sameArm(null, []));
+});

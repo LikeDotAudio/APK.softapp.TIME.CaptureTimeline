@@ -80,7 +80,7 @@ select#smooth.on { border-color: var(--accent); color: var(--accent); font-weigh
 .row.lane.setting > canvas { height: 22px; }
 .row.lane.setting > .head { padding-top: 1px; padding-bottom: 1px; }
 .row.lane + .row.lane > canvas { border-top: 1px solid #1f1f1f; }
-.lane .line1 { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px; align-items: baseline; }
+.lane .line1 { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 6px; align-items: baseline; }
 .lane .leaf { color: var(--dim); font-size: 10px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
               font-family: ui-monospace, Menlo, Consolas, monospace; }
 .lane.setting .leaf { display: none; }
@@ -170,3 +170,12 @@ select#smooth.on { border-color: var(--accent); color: var(--accent); font-weigh
 .track.folded .sash { display: none; }
 .sash[data-scale]:not([data-scale=""])::after { content: attr(data-scale); position: absolute; right: 6px; top: -13px;
   font: 700 9px/12px ui-monospace, monospace; color: var(--focus); padding: 0 4px; background: var(--panel); border-radius: 3px; pointer-events: none; }
+
+/* Ⓡ RECORD-ARM: a circled R — armed red; part of a track armed, a red ring; hazed until the recorder says so */
+.arm-btn { width: 15px; height: 15px; padding: 0; border-radius: 50%; flex: none; font: 700 8px/13px ui-monospace, Menlo, Consolas, monospace;
+           color: var(--dim); background: var(--ground); border: 1px solid var(--edge); text-align: center; margin-right: 3px; }
+.arm-btn:hover { color: var(--ink); border-color: #777; }
+.arm-btn.on { background: var(--dead); border-color: var(--dead); color: #fff; }
+.arm-btn.part { border-color: var(--dead); color: var(--dead); }
+.arm-btn.haze { border-style: dashed; opacity: .6; font-style: italic; }
+.arm-btn.refused { border-style: dashed; border-color: var(--dead); }

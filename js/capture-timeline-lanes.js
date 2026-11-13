@@ -34,6 +34,7 @@ window.CaptureTimelineLanes = function (c) {
       return `<div class="track${S.folded.has(d.key) ? ' folded' : ''}" data-device="${esc(d.key)}" style="--tone:${tone}">
         <div class="row dev"><div class="head">
           <div class="line1">
+            <button class="arm-btn" data-arm="track" aria-pressed="false" title="Ⓡ RECORD-ARM">R</button>
             <button class="fold" title="Fold / unfold its lanes">${S.folded.has(d.key) ? '▸' : '▾'}</button>
             <input class="name${named ? '' : ' auto'}" data-field="name" value="${esc(nameOf(d))}" title="What you call this device — saved, timestamped">
             <button class="solo${S.solo.has(d.key) ? ' on' : ''}" title="Solo: show only soloed tracks">S</button>
@@ -47,6 +48,7 @@ window.CaptureTimelineLanes = function (c) {
           const aliased = !!aliasesOf(d)[l.leaf];
           return `<div class="row lane ${l.role}" data-leaf="${esc(l.leaf)}"><div class="head">
             <div class="line1">
+              <button class="arm-btn" data-arm="item" aria-pressed="false" title="Ⓡ RECORD-ARM">R</button>
               <input class="name${aliased ? '' : ' auto'}" data-field="alias" value="${esc(aliasOf(d, l.leaf))}"
                      title="What this value is measuring — type to name it, empty to forget (${esc(l.leaf)})">
               <span class="value"></span>

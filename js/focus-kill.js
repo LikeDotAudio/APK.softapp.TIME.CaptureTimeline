@@ -118,7 +118,23 @@
     return focused && Math.abs((Number.isFinite(honoured) ? honoured : MAX_SCALE) - asked.scale) < 0.01;
   }
 
-  const FK = { MAX_PENDING_FLASHES, ASK_TIMEOUT_S, F_SCALE, MAX_SCALE, SNAP_BELOW, isAnswer, answered, queue, stateOf, nextOn,
+  /* Ⓡ RECORD-ARM (owner 2026-11-12: "record should really capture only the ones with
+     the record enabled … everything else should be a best effort when idle"). A track's
+     arm is null (disarmed: best effort when idle), [] (the whole track) or [leaf, …]
+     (those items). An armed unit is asked on its cadence (CAPTURE.Recorder bench.rs). */
+  function armNext(state, leaf, lanes) {
+    if (leaf == null) return state ? null : [];
+    const set = state == null ? new Set() : state.length === 0 ? new Set(lanes) : new Set(state);
+    if (set.has(leaf)) set.delete(leaf); else set.add(leaf);
+    if (!set.size) return null;
+    if (lanes.length && lanes.every((l) => set.has(l))) return [];
+    return [...set].sort();
+  }
+  const leafArmed = (state, leaf) => state != null && (state.length === 0 || state.includes(leaf));
+  const sameArm = (a, b) => (a == null || b == null ? a == b
+    : a.length === b.length && [...a].sort().every((x, i) => x === [...b].sort()[i]));
+
+  const FK = { armNext, leafArmed, sameArm, MAX_PENDING_FLASHES, ASK_TIMEOUT_S, F_SCALE, MAX_SCALE, SNAP_BELOW, isAnswer, answered, queue, stateOf, nextOn,
     dragScale, shownScale, scaleProven };
   if (typeof module !== 'undefined' && module.exports) module.exports = FK;
   else root.FocusKill = FK;

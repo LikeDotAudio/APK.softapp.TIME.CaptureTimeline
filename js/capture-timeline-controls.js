@@ -50,9 +50,56 @@ window.CaptureTimelineControls = function (c) {
     scheduleDraw(new Set([key]));
   }
 
+  /* Ⓡ RECORD-ARM: what the recorder honours, or this page's unproven ask (hazed). */
+  function armOf(key) {
+    const a = S.controls.armAsked.get(key);
+    if (a && nowS() - a.at <= FK.ASK_TIMEOUT_S) return { state: a.state, asking: true };
+    return { state: S.controls.armed.has(key) ? S.controls.armed.get(key) : null, asking: false, refused: !!a };
+  }
+  function paintArm(trackEl, key) {
+    const { state, asking, refused } = armOf(key);
+    trackEl.classList.toggle('armed', state != null);
+    trackEl.querySelectorAll('[data-arm]').forEach((b) => {
+      const leaf = b.dataset.arm === 'item' ? b.closest('.row.lane').dataset.leaf : null;
+      const on = leaf ? FK.leafArmed(state, leaf) : state != null && state.length === 0;
+      const part = !leaf && state != null && state.length > 0;
+      b.classList.toggle('on', on);
+      b.classList.toggle('part', part);
+      b.classList.toggle('haze', asking);
+      b.classList.toggle('refused', refused && !asking);
+      b.setAttribute('aria-pressed', String(on));
+      const title = leaf
+        ? (on ? 'Ⓡ ARMED: RECORD asks for this on its cadence · press to disarm (best effort when idle)'
+          : 'Ⓡ RECORD-ARM this item: asked on its cadence while RECORD is on — unarmed, it is asked only when the bench is idle')
+        : (on ? 'Ⓡ ARMED: RECORD asks this unit on its cadence · press to disarm (best effort when idle)'
+          : part ? 'Ⓡ some items armed · press to disarm the track'
+          : 'Ⓡ RECORD-ARM: RECORD asks this unit on its cadence — unarmed, only when no armed unit is being asked (best effort when idle)');
+      const t = asking ? `${title} — asked, hazed until the recorder says so` : refused ? 'the recorder never said it armed this — is Agent-CAPTURE_RECORDER up? Press to ask again' : title;
+      if (b.title !== t) b.title = t;
+    });
+  }
+  async function pressArm(trackEl, leaf) {
+    const key = trackEl.dataset.device;
+    const lanes = [...trackEl.querySelectorAll(':scope > .row.lane')].map((r) => r.dataset.leaf);
+    const state = FK.armNext(armOf(key).state, leaf, lanes);
+    S.controls.armAsked.set(key, { state, at: nowS() });
+    paintArm(trackEl, key);
+    try {
+      await getJson(`${API}/arm`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ device: key, on: state != null, leaves: state || [], by: 'capture-timeline' }) });
+    } catch (err) {
+      S.controls.armAsked.delete(key);
+      $('status').innerHTML = `<span class="flag">Ⓡ not sent — ${esc(err.message)}</span>`;
+      paintArm(trackEl, key);
+      return;
+    }
+    clearTimeout(controlsTimer);
+    controlsTimer = setTimeout(() => loadControls().catch(() => {}), 300);
+  }
+
   /* Classes on one row (a Timelines row or a track) and its two buttons. */
   function paintControls(rowEl, key) {
-    if (rowEl.classList.contains('track')) paintThickness(rowEl, key);
+    if (rowEl.classList.contains('track')) { paintThickness(rowEl, key); paintArm(rowEl, key); }
     const f = fkState(key, 'focus'), k = fkState(key, 'kill');
     const killed = k === 'on';
     rowEl.classList.toggle('fk-focus', f === 'on' && !killed);
@@ -81,18 +128,24 @@ window.CaptureTimelineControls = function (c) {
   }
 
   /* What the recorder says it honours. While a press waits to be proven, asked again soon. */
-  let controlsTimer = null;
+  let controlsTimer = null, controlsWaiting = false;
   async function loadControls() {
     const body = await getJson(`${API}/controls`);
     S.controls.focus = new Set(body.focus || []);
     S.controls.killed = new Set(body.killed || []);
     S.controls.scale = new Map(Object.entries(body.focus_scale || {}).map(([k, v]) => [k, Number(v)]));
+    S.controls.armed = new Map(Object.entries(body.armed || {}));
+    for (const [key, a] of [...S.controls.armAsked]) {
+      if (FK.sameArm(a.state, S.controls.armed.has(key) ? S.controls.armed.get(key) : null)) S.controls.armAsked.delete(key);
+      else if (nowS() - a.at <= FK.ASK_TIMEOUT_S) controlsWaiting = true;
+    }
     S.controls.loaded = true;
     for (const [key, a] of [...S.controls.askedScale]) {
       if (FK.scaleProven(a, focusing(key), S.controls.scale.get(key))) S.controls.askedScale.delete(key);
       else if (nowS() - a.at > FK.ASK_TIMEOUT_S) S.controls.askedScale.delete(key);
     }
-    let waiting = false;
+    let waiting = controlsWaiting;
+    controlsWaiting = false;
     for (const which of ['focus', 'kill']) {
       const set = which === 'focus' ? S.controls.focus : S.controls.killed;
       for (const [key, a] of [...S.controls.asked[which]]) {
@@ -170,6 +223,6 @@ window.CaptureTimelineControls = function (c) {
   }
 
   return {
-    askScale, loadControls, paintControls, press, thickness,
+    askScale, loadControls, paintControls, press, pressArm, thickness,
   };
 };

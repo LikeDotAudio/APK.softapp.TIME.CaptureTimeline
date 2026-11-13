@@ -117,7 +117,9 @@
     // F / K: what the recorder says it honours, and this page's presses not yet proven
     controls: { focus: new Set(), killed: new Set(), asked: { focus: new Map(), kill: new Map() }, loaded: false,
                 // the track's thickness: what the recorder honours, this page's unproven asks, a sash in the hand
-                scale: new Map(), askedScale: new Map(), drag: null },
+                scale: new Map(), askedScale: new Map(), drag: null,
+                // Ⓡ record-arm: unit -> [] (whole track) | [leaf, …], as the recorder says; this page's unproven asks
+                armed: new Map(), armAsked: new Map() },
     flash: new Map(),         // key -> { cursor, pending, lit, asking } the focus light of a focused unit
     offline: {},              // key -> { since, why } — the recorder's tombstoned units
     sessions: null,           // { sessions: [{from, to, open, unproven, why}], said, running } — when RECORD was on
@@ -520,7 +522,7 @@
   }
   // capture-timeline-controls.js — see its header.
   const {
-    askScale, loadControls, paintControls, press, thickness,
+    askScale, loadControls, paintControls, press, pressArm, thickness,
   } = window.CaptureTimelineControls({
     $, API, FK, FLASH_MS, FLASH_POLL_MS, S, esc, getJson, scheduleDraw, stamp, status, takeRows,
   });
@@ -554,6 +556,13 @@
     sash.addEventListener('pointerup', up);
     sash.addEventListener('pointercancel', up);
   });
+  // Ⓡ on a track or an item
+  tracksEl.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-arm]');
+    if (!b) return;
+    e.stopPropagation();
+    pressArm(b.closest('.track'), b.dataset.arm === 'item' ? b.closest('.row.lane').dataset.leaf : null);
+  }, true);
   tracksEl.addEventListener('dblclick', (e) => {
     const sash = e.target.closest('.sash');
     if (sash) askScale(sash.closest('.track').dataset.device, 1);
