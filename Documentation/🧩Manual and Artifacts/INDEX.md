@@ -8,5 +8,6 @@ How to use it and how it is built.
 | Page | What |
 |---|---|
 | [ARCHITECTURE.md](ARCHITECTURE.md) | TIME.CaptureTimeline architecture |
+| [INTERFACES.md](INTERFACES.md) | APK.softapp.TIME.CaptureTimeline — interfaces and deployment |
 | [SMOKE.md](SMOKE.md) | Smoke test — TIME.CaptureTimeline |
 <!-- /wiki:index -->
