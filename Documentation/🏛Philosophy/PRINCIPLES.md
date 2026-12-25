@@ -7,3 +7,6 @@
 - **Kept up.** Values now every 3 s, series every 30 s, the drawing scrolls with the clock while LIVE; a value with no live answer is shown dim, never as if it were current.
 - **The server's rules, not a copy of a list.** What is a reading and what is a setting is `routes_capture_setups.describe`'s rule (`roleOf`); no device or leaf names are written into the page.
 - **Haze until proven.** In the Gantivity chart a run of readings that said nothing is a hatched, dashed "no answer ×N" clip, never a value; time the fetched reads do not reach is hatched on the activity lane; a clip never stretches across silence (`js/gantivity.js`).
+- **A press is not a state.** F, K, R, Mute and Rec are hazed until the recorder reports them (`stateOf` in `js/focus-kill.js`, `badge` in `js/repeats.js`).
+- **Cheap to watch.** One animation frame for all draws, decimated lines, no work while the tab is hidden (`js/capture-timeline.js`).
+- **A device is named by the recorder's key, never an IP** (`js/focus-kill.js`, `js/tones.js`).

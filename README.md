@@ -26,11 +26,16 @@ Hover anywhere on the lanes: every head shows what its value was at that moment.
 
 Reads only `/api/os/captures*`: `timeline` (devices, ticks), `peak` (each value's series), `reads` (the raw rows behind the Gantivity clips, the newest `READS_LIMIT` per device — further back than those, a lane draws the summary and the activity lane is hazed), `setups` (aliases), `recording` (values now, every 3 s), `controls` (F / K honoured), `repeats` (repeating / muted readings) — and POSTs `focus` / `kill` / `mute`. No server of its own.
 
-Record sessions are not drawn: the recorder keeps only whether RECORD is on now (its status row, overwritten every 10 s), no on/off history, so there is nothing true to draw them from.
+RECORD sessions are the lane under the ruler, from `GET /api/os/captures/sessions`; an open session is drawn only as far as the recorder's status proves it.
 
 `npm test` — node unit tests of the Gantivity arithmetic (`js/gantivity.js`: runs, haze, activity, smoothing) of F / K (`js/focus-kill.js`: the focus light per answer, haze until proven) of the repeating-reading badge (`js/repeats.js`) and of the trace track (`js/trace-track.js`: snapshots, to scale, one track per channel, the zoom ladder), no dependencies.
 
-Opened in the OS as **Artifacts ▸ Captured ▸ Capture Timeline** (`OS/Capture Timeline/display.json`). Baked into WEB.Frontend-Assets: after an edit, `up-stack.sh WEB.Frontend-Assets`.
+Opened in the OS as **Capture Timeline** (`OS/Capture Timeline/display.json` files it under Ingest & Capture ▸ Recordings; this repo's own `display.json` says Artifacts ▸ Captured). Baked into WEB.Frontend-Assets: after an edit, `up-stack.sh WEB.Frontend-Assets`.
+
+- [Manual](Documentation/%F0%9F%A7%A9Manual%20and%20Artifacts/MANUAL.md) — operate the page (Simplified Technical English), with screenshot.
+- [Contracts](Documentation/%F0%9F%A4%9DStandards%20and%20Protocols/CONTRACTS.md) — every interface the code keeps.
+- [Character](Documentation/%F0%9F%8F%9BPhilosophy/CHARACTER.md) — the voice of the code.
+- [Ideas](Documentation/%F0%9F%92%A1Notes%20and%20Ideas/DEVELOPMENT-IDEAS.md) — design directions.
 
 <!-- wiki:smoke -->
 **Smoke test** — ✅ PASS 3/3 since 2026-11-12 00:40 EST — [results](Documentation/%F0%9F%A7%A9Manual%20and%20Artifacts/SMOKE.md)
